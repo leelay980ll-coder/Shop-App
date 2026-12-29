@@ -26,11 +26,7 @@ import { LiquidGlassTestScreen } from './components/LiquidGlassTestScreen';
 import { AppWallpaper } from './components/AppWallpaper';
 import { UserAvatar } from './components/UserAvatar';
 import { LoginPage } from './components/LoginPage';
-import {
-  DEFAULT_GLASS_PARAMS,
-  DEFAULT_LENS_MAGNIFICATION,
-  DEFAULT_RIM_DIRECTION,
-} from './utils/liquidGlassMath';
+import { ShopLogo } from './components/ShopLogo';
 import { getTranslations } from './utils/i18n';
 import { getEffectiveStoreCategories, resolveLocalizedLabel } from './utils/storeConfig';
 import type { TelegramWebAppUser } from './utils/telegramUser';
@@ -44,6 +40,7 @@ declare global {
         ready: () => void;
         expand: () => void;
         disableVerticalSwipes?: () => void;
+        lockOrientation?: () => void;
         isVersionAtLeast?: (version: string) => boolean;
         colorScheme?: 'light' | 'dark';
         themeParams?: Record<string, string>;
@@ -70,10 +67,6 @@ declare global {
 
 type NavTab = 'store' | 'orders' | 'profile';
 
-// Stable frozen param objects so React.memo on LiquidGlassSurface never rebuilds SVG filters unnecessarily
-const FULL_GLASS_PARAMS = DEFAULT_GLASS_PARAMS;
-const LITE_GLASS_PARAMS = { ...DEFAULT_GLASS_PARAMS, rimWidth: 8 };
-
 export default function App() {
   const {
     products,
@@ -81,6 +74,8 @@ export default function App() {
     topupRequests,
     stats,
     hasTelegramAuth,
+    glassSettings,
+    saveGlassSettings,
     ownerMode,
     setOwnerMode,
     userProfile,
@@ -152,19 +147,51 @@ export default function App() {
     }
   }, [storeCategories, selectedCategory]);
 
-  // Initialize Telegram WebApp safely
+  // Memoized saved Liquid Glass params so filters only rebuild when owner saves new tuned settings
+  const fullGlassParams = glassSettings.params;
+  const liteGlassParams = useMemo(
+    () => ({ ...glassSettings.params, rimWidth: Math.min(glassSettings.params.rimWidth, 8) }),
+    [glassSettings.params]
+  );
+
+  // Initialize Telegram WebApp, lock portrait orientation, and prevent long-press context menus
   useEffect(() => {
     const tg = window.Telegram?.WebApp;
-    if (!tg) return;
-    try {
-      tg.ready();
-      tg.expand();
-      if (tg.isVersionAtLeast?.('7.7')) {
-        tg.disableVerticalSwipes?.();
+    if (tg) {
+      try {
+        tg.ready();
+        tg.expand();
+        if (tg.isVersionAtLeast?.('7.7')) {
+          tg.disableVerticalSwipes?.();
+        }
+        if (tg.isVersionAtLeast?.('8.0')) {
+          tg.lockOrientation?.();
+        }
+      } catch {
+        /* ignore outside Telegram */
       }
-    } catch {
-      /* ignore outside Telegram */
     }
+
+    try {
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (o: string) => Promise<void>;
+      };
+      orientation?.lock?.('portrait')?.catch(() => {
+        /* ignore unsupported orientation lock */
+      });
+    } catch {
+      /* ignore unsupported Screen Orientation API */
+    }
+
+    const handleContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const tag = target.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || target.isContentEditable) return;
+      e.preventDefault();
+    };
+    document.addEventListener('contextmenu', handleContextMenu);
+    return () => document.removeEventListener('contextmenu', handleContextMenu);
   }, []);
 
   // Wire Telegram native BackButton when modals or secondary tabs are open (v6.1+ only)
@@ -353,7 +380,10 @@ export default function App() {
       <LiquidGlassTestScreen
         storeName={storeName}
         storeLogoEmoji={storeLogoEmoji}
+        storeLogoImageUrl={userProfile.storeLogoImageUrl}
         balanceCoins={userProfile.balanceCoins}
+        initialGlassSettings={glassSettings}
+        onSaveGlassSettings={saveGlassSettings}
         onOpenStoreApp={() => setScreenMode('store')}
       />
     );
@@ -376,9 +406,9 @@ export default function App() {
           as="header"
           quality="full"
           data-testid="store-header"
-          params={FULL_GLASS_PARAMS}
+          params={fullGlassParams}
           borderRadius="pill"
-          rimDirection={DEFAULT_RIM_DIRECTION}
+          rimDirection={glassSettings.rimDirection}
           tint="rgba(255, 255, 255, 0.055)"
           className="mx-auto flex h-[56px] max-w-5xl items-center justify-between gap-2 px-3"
         >
@@ -387,9 +417,13 @@ export default function App() {
             onClick={handleSecretOwnerTrigger}
             className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer group active:scale-[0.98] transition-transform"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/12 text-lg shadow-inner">
-              {storeLogoEmoji}
-            </div>
+            <ShopLogo
+              emoji={storeLogoEmoji}
+              imageUrl={userProfile.storeLogoImageUrl}
+              alt={storeName}
+              sizeClass="h-9 w-9"
+              emojiClass="text-lg"
+            />
             <div className="min-w-0">
               <h1 className="truncate text-sm sm:text-base font-bold tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]">
                 {storeName}
@@ -409,7 +443,7 @@ export default function App() {
               data-testid="header-lang-toggle"
               onClick={() => handleChangeLanguage(lang === 'my' ? 'en' : 'my')}
               aria-label="Switch language"
-              params={LITE_GLASS_PARAMS}
+              params={liteGlassParams}
               borderRadius="pill"
               tint="rgba(56, 189, 248, 0.16)"
               className="inline-flex h-9 items-center gap-1 px-2.5 text-[11px] font-bold text-cyan-100 cursor-pointer active:scale-95 transition-transform"
@@ -424,7 +458,7 @@ export default function App() {
               quality="lite"
               onClick={openTopup}
               aria-label={t.topupAria}
-              params={LITE_GLASS_PARAMS}
+              params={liteGlassParams}
               borderRadius="pill"
               tint="rgba(251, 191, 36, 0.16)"
               className="inline-flex h-9 items-center gap-1.5 px-3 text-xs font-bold text-amber-200 cursor-pointer active:scale-95 transition-transform"
@@ -441,7 +475,7 @@ export default function App() {
                 quality="lite"
                 onClick={openOwner}
                 aria-label={t.ownerAria}
-                params={LITE_GLASS_PARAMS}
+                params={liteGlassParams}
                 borderRadius="pill"
                 tint="rgba(245, 158, 11, 0.2)"
                 className="inline-flex h-9 items-center gap-1 px-3 text-xs font-semibold text-amber-200 cursor-pointer active:scale-95 transition-transform"
@@ -489,7 +523,7 @@ export default function App() {
                     type="button"
                     quality="lite"
                     onClick={openTopup}
-                    params={LITE_GLASS_PARAMS}
+                    params={liteGlassParams}
                     borderRadius="pill"
                     tint="rgba(251, 191, 36, 0.2)"
                     className="inline-flex h-11 items-center gap-2 px-5 text-xs sm:text-sm font-bold text-amber-100 cursor-pointer active:scale-95 transition-transform"
@@ -519,7 +553,7 @@ export default function App() {
                         triggerHaptic('light');
                         setSelectedCategory(cat.id);
                       }}
-                      params={LITE_GLASS_PARAMS}
+                      params={liteGlassParams}
                       borderRadius="pill"
                       tint={active ? 'rgba(56, 189, 248, 0.28)' : 'rgba(10, 16, 30, 0.45)'}
                       className={`shrink-0 px-4 py-2 text-xs font-bold cursor-pointer active:scale-95 transition-transform ${
@@ -534,7 +568,7 @@ export default function App() {
 
               <LiquidGlassSurface
                 quality="lite"
-                params={LITE_GLASS_PARAMS}
+                params={liteGlassParams}
                 borderRadius="pill"
                 tint="rgba(10, 16, 30, 0.48)"
                 className="relative flex min-w-[220px] items-center px-3.5"
@@ -614,7 +648,7 @@ export default function App() {
                           triggerHaptic('medium');
                           setCheckoutProduct(item);
                         }}
-                        params={LITE_GLASS_PARAMS}
+                        params={liteGlassParams}
                         borderRadius="pill"
                         tint="rgba(251, 191, 36, 0.2)"
                         className="inline-flex h-10 items-center gap-1.5 px-5 text-xs font-bold text-amber-100 cursor-pointer active:scale-95 transition-transform"
@@ -724,7 +758,7 @@ export default function App() {
                     setEditPhone(userProfile.phone);
                     setEditModalOpen(true);
                   }}
-                  params={LITE_GLASS_PARAMS}
+                  params={liteGlassParams}
                   borderRadius="pill"
                   tint="rgba(255, 255, 255, 0.08)"
                   className="inline-flex h-10 shrink-0 items-center gap-1.5 px-4 text-xs font-semibold text-white cursor-pointer active:scale-95 transition-transform"
@@ -752,7 +786,7 @@ export default function App() {
                   type="button"
                   quality="lite"
                   onClick={openTopup}
-                  params={LITE_GLASS_PARAMS}
+                  params={liteGlassParams}
                   borderRadius="pill"
                   tint="rgba(251, 191, 36, 0.24)"
                   className="inline-flex h-10 items-center px-4 text-xs font-bold text-amber-100 cursor-pointer active:scale-95 transition-transform"
@@ -846,9 +880,9 @@ export default function App() {
             items={navItems}
             activeId={currentTab}
             onSelect={handleSelectTab}
-            params={FULL_GLASS_PARAMS}
-            lensMagnification={DEFAULT_LENS_MAGNIFICATION}
-            rimDirection={DEFAULT_RIM_DIRECTION}
+            params={fullGlassParams}
+            lensMagnification={glassSettings.lensMagnification}
+            rimDirection={glassSettings.rimDirection}
           />
         </div>
       </div>

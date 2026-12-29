@@ -85,6 +85,7 @@ export interface UserProfile {
   supportLink: string;
   storeName: string;
   storeLogoEmoji: string;
+  storeLogoImageUrl?: string;
   photoUrl?: string;
   wallpaperPreset?: WallpaperPreset;
   wallpaperImageUrl?: string;

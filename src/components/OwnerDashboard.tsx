@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { WALLPAPER_PRESETS } from './AppWallpaper';
+import { ShopLogo } from './ShopLogo';
 import { getTranslations } from '../utils/i18n';
 import { compressImageFile } from '../utils/localDb';
 import { countPendingTopups } from '../utils/topupLogic';
@@ -139,6 +140,17 @@ export function OwnerDashboard({
   const [storeLogoEmojiInput, setStoreLogoEmojiInput] = useState(
     userProfile.storeLogoEmoji || '💎'
   );
+  const [storeLogoUrlInput, setStoreLogoUrlInput] = useState(
+    userProfile.storeLogoImageUrl && !userProfile.storeLogoImageUrl.startsWith('data:')
+      ? userProfile.storeLogoImageUrl
+      : ''
+  );
+  const [uploadedLogo, setUploadedLogo] = useState(
+    userProfile.storeLogoImageUrl && userProfile.storeLogoImageUrl.startsWith('data:')
+      ? userProfile.storeLogoImageUrl
+      : ''
+  );
+  const [logoError, setLogoError] = useState<string | null>(null);
   const [wallpaperPreset, setWallpaperPreset] = useState<WallpaperPreset>(
     userProfile.wallpaperPreset || 'aurora'
   );
@@ -268,6 +280,24 @@ export function OwnerDashboard({
     setActiveTab('products');
   };
 
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLogoError(null);
+    try {
+      const compressed = await compressImageFile(file, 360, 0.85);
+      setUploadedLogo(compressed);
+      setStoreLogoUrlInput('');
+      onUpdateUserProfile({ storeLogoImageUrl: compressed });
+    } catch {
+      setLogoError(
+        lang === 'en'
+          ? 'Could not load logo image. Please pick a JPG / PNG / WebP photo.'
+          : 'လိုဂိုပုံ ဖွင့်၍မရပါ။ JPG / PNG / WebP ပုံတစ်ခု ရွေးပါ။'
+      );
+    }
+  };
+
   const handleWallpaperFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -389,10 +419,14 @@ export function OwnerDashboard({
     const finalLoginPreset: WallpaperPreset =
       loginBgPreset === 'custom' && !finalLoginImage ? 'aurora' : loginBgPreset;
 
+    const trimmedLogoUrl = storeLogoUrlInput.trim();
+    const finalLogoImage = trimmedLogoUrl || uploadedLogo;
+
     onUpdateUserProfile({
       supportLink: supportLinkInput.trim(),
       storeName: storeNameInput.trim() || 'မြန်မာ Telegram စတိုး',
       storeLogoEmoji: storeLogoEmojiInput.trim() || '💎',
+      storeLogoImageUrl: finalLogoImage,
       wallpaperPreset: finalPreset,
       wallpaperImageUrl: finalCustomImage,
       loginBgPreset: finalLoginPreset,
@@ -926,17 +960,81 @@ export function OwnerDashboard({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-white">{t.ownerSettingsLogo}</label>
+              <div className="space-y-2.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-white">
+                    {lang === 'en' ? 'Shop Logo (Emoji or Image)' : 'စတိုးလိုဂို (Emoji သို့မဟုတ် ပုံ)'}
+                  </label>
+                  {(uploadedLogo || storeLogoUrlInput.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadedLogo('');
+                        setStoreLogoUrlInput('');
+                        onUpdateUserProfile({ storeLogoImageUrl: '' });
+                      }}
+                      className="text-[11px] font-semibold text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      {t.ownerSettingsRemoveImg}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <ShopLogo
+                    emoji={storeLogoEmojiInput}
+                    imageUrl={storeLogoUrlInput.trim() || uploadedLogo}
+                    alt="Shop logo preview"
+                    sizeClass="h-12 w-12"
+                    emojiClass="text-2xl"
+                    className="ring-1 ring-white/20"
+                  />
+                  <input
+                    type="text"
+                    maxLength={4}
+                    required
+                    value={storeLogoEmojiInput}
+                    onChange={(e) => setStoreLogoEmojiInput(e.target.value)}
+                    placeholder="💎"
+                    aria-label={t.ownerSettingsLogo}
+                    className="w-24 rounded-xl border border-white/10 bg-slate-900 px-3 py-2.5 text-center text-base text-white focus:border-cyan-500 focus:outline-none"
+                  />
+                  <label className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/25 bg-white/5 px-3 py-2.5 text-xs font-semibold text-cyan-200 hover:bg-white/10 cursor-pointer transition-colors">
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {lang === 'en' ? 'Upload Logo' : 'လိုဂိုပုံ တင်မည်'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      data-testid="owner-logo-upload"
+                      onChange={handleLogoFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
                 <input
-                  type="text"
-                  maxLength={4}
-                  required
-                  value={storeLogoEmojiInput}
-                  onChange={(e) => setStoreLogoEmojiInput(e.target.value)}
-                  placeholder="💎"
-                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white focus:border-cyan-500 focus:outline-none"
+                  type="url"
+                  data-testid="owner-logo-url-input"
+                  value={storeLogoUrlInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStoreLogoUrlInput(val);
+                    if (val.trim().startsWith('http')) {
+                      onUpdateUserProfile({ storeLogoImageUrl: val.trim() });
+                    } else if (!val.trim() && !uploadedLogo) {
+                      onUpdateUserProfile({ storeLogoImageUrl: '' });
+                    }
+                  }}
+                  placeholder={
+                    lang === 'en'
+                      ? 'Or paste Logo Image URL (https://...)'
+                      : 'သို့မဟုတ် လိုဂိုပုံ URL ထည့်ပါ (https://...)'
+                  }
+                  className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
                 />
+                {logoError && <p className="text-[11px] text-rose-400">{logoError}</p>}
               </div>
 
               <div className="space-y-1.5">

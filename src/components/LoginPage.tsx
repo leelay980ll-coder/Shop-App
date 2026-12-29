@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, ExternalLink, Globe, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { AppWallpaper } from './AppWallpaper';
 import { UserAvatar } from './UserAvatar';
+import { ShopLogo } from './ShopLogo';
 import { getTranslations } from '../utils/i18n';
 import type { AppLanguage, UserProfile, WallpaperPreset } from '../types';
 
@@ -100,9 +101,14 @@ export function LoginPage({
       >
         {/* Store Identity */}
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-white/12 text-3xl shadow-inner ring-1 ring-white/25">
-            {userProfile.storeLogoEmoji || '💎'}
-          </div>
+          <ShopLogo
+            emoji={userProfile.storeLogoEmoji}
+            imageUrl={userProfile.storeLogoImageUrl}
+            alt={userProfile.storeName || 'Shop logo'}
+            sizeClass="h-16 w-16"
+            emojiClass="text-3xl"
+            className="rounded-3xl ring-1 ring-white/25"
+          />
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-white">
               {userProfile.storeName || 'မြန်မာ Telegram စတိုး'}

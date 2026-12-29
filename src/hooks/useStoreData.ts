@@ -20,6 +20,12 @@ import {
   rejectTopupInList,
   type CreateTopupInput,
 } from '../utils/topupLogic';
+import {
+  DEFAULT_GLASS_PARAMS,
+  DEFAULT_LENS_MAGNIFICATION,
+  DEFAULT_RIM_DIRECTION,
+  type LiquidGlassParams,
+} from '../utils/liquidGlassMath';
 import type {
   OrderRecord,
   ProductItem,
@@ -27,6 +33,18 @@ import type {
   TopupRequest,
   UserProfile,
 } from '../types';
+
+export interface SavedGlassSettings {
+  params: LiquidGlassParams;
+  lensMagnification: number;
+  rimDirection: -1 | 1;
+}
+
+const DEFAULT_SAVED_GLASS_SETTINGS: SavedGlassSettings = {
+  params: DEFAULT_GLASS_PARAMS,
+  lensMagnification: DEFAULT_LENS_MAGNIFICATION,
+  rimDirection: DEFAULT_RIM_DIRECTION,
+};
 
 function readTelegramUser(): TelegramWebAppUser | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -112,6 +130,28 @@ export function useStoreData() {
     hasRealTelegramUser(readTelegramUser())
   );
 
+  const [glassSettings, setGlassSettings] = useState<SavedGlassSettings>(() => {
+    const saved = localStorage.getItem('tg_store_glass_settings');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as Partial<SavedGlassSettings>;
+        if (parsed && parsed.params && typeof parsed.params.scale === 'number') {
+          return {
+            params: { ...DEFAULT_GLASS_PARAMS, ...parsed.params },
+            lensMagnification:
+              typeof parsed.lensMagnification === 'number'
+                ? parsed.lensMagnification
+                : DEFAULT_LENS_MAGNIFICATION,
+            rimDirection: parsed.rimDirection === 1 ? 1 : -1,
+          };
+        }
+      } catch {
+        /* fallback to defaults */
+      }
+    }
+    return DEFAULT_SAVED_GLASS_SETTINGS;
+  });
+
   const [userProfile, setUserProfile] = useState<UserProfile>(() => {
     const defaults: UserProfile = {
       telegramId: '',
@@ -192,16 +232,18 @@ export function useStoreData() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [wpData, loginData] = await Promise.all([
+      const [wpData, loginData, logoData] = await Promise.all([
         loadMediaImage('wallpaper'),
         loadMediaImage('login_bg'),
+        loadMediaImage('shop_logo'),
       ]);
       if (!active) return;
-      if (wpData || loginData) {
+      if (wpData || loginData || logoData) {
         setUserProfile((prev) => ({
           ...prev,
           wallpaperImageUrl: wpData || prev.wallpaperImageUrl,
           loginBgImageUrl: loginData || prev.loginBgImageUrl,
+          storeLogoImageUrl: logoData || prev.storeLogoImageUrl,
         }));
       }
     })();
@@ -276,6 +318,7 @@ export function useStoreData() {
       ...userProfile,
       wallpaperImageUrl: stripDataUrlForStorage(userProfile.wallpaperImageUrl),
       loginBgImageUrl: stripDataUrlForStorage(userProfile.loginBgImageUrl),
+      storeLogoImageUrl: stripDataUrlForStorage(userProfile.storeLogoImageUrl),
     };
     safeSetItem('tg_store_user_profile', JSON.stringify(compact));
   }, [userProfile]);
@@ -300,6 +343,20 @@ export function useStoreData() {
         void saveMediaImage('login_bg', '');
       }
     }
+
+    if ('storeLogoImageUrl' in updated) {
+      const val = updated.storeLogoImageUrl ?? '';
+      if (!val || val.startsWith('data:')) {
+        void saveMediaImage('shop_logo', val);
+      } else {
+        void saveMediaImage('shop_logo', '');
+      }
+    }
+  }, []);
+
+  const saveGlassSettings = useCallback((next: SavedGlassSettings) => {
+    setGlassSettings(next);
+    safeSetItem('tg_store_glass_settings', JSON.stringify(next));
   }, []);
 
   const addCoins = useCallback((coins: number) => {
@@ -428,6 +485,7 @@ export function useStoreData() {
       // Preserve locally loaded IndexedDB images unless backup carries a URL
       wallpaperImageUrl: parsed.userProfile.wallpaperImageUrl || prev.wallpaperImageUrl,
       loginBgImageUrl: parsed.userProfile.loginBgImageUrl || prev.loginBgImageUrl,
+      storeLogoImageUrl: parsed.userProfile.storeLogoImageUrl || prev.storeLogoImageUrl,
     }));
     return true;
   }, []);
@@ -438,6 +496,8 @@ export function useStoreData() {
     topupRequests,
     stats,
     hasTelegramAuth,
+    glassSettings,
+    saveGlassSettings,
     ownerMode,
     setOwnerMode,
     userProfile,

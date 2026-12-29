@@ -1,0 +1,9 @@
+{
+  "name": "မြန်မာ Telegram စတိုး",
+  "short_name": "TG Store",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#050b14",
+  "theme_color": "#050b14",
+  "start_url": "/"
+}

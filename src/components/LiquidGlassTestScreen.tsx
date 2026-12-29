@@ -6,6 +6,7 @@ import {
   Eye,
   Home,
   RotateCcw,
+  Save,
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
@@ -14,6 +15,8 @@ import {
 } from 'lucide-react';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
 import { RefractiveTabBar, type RefractiveTabItem } from './RefractiveTabBar';
+import { ShopLogo } from './ShopLogo';
+import type { SavedGlassSettings } from '../hooks/useStoreData';
 import {
   computeChannelScales,
   DEFAULT_GLASS_PARAMS,
@@ -45,25 +48,38 @@ const TEST_CHIPS = [
 interface LiquidGlassTestScreenProps {
   storeName: string;
   storeLogoEmoji: string;
+  storeLogoImageUrl?: string;
   balanceCoins: number;
+  initialGlassSettings?: SavedGlassSettings;
+  onSaveGlassSettings?: (next: SavedGlassSettings) => void;
   onOpenStoreApp: () => void;
 }
 
 export function LiquidGlassTestScreen({
   storeName,
   storeLogoEmoji,
+  storeLogoImageUrl,
   balanceCoins,
+  initialGlassSettings,
+  onSaveGlassSettings,
   onOpenStoreApp,
 }: LiquidGlassTestScreenProps) {
-  const [params, setParams] = useState<LiquidGlassParams>(DEFAULT_GLASS_PARAMS);
-  const [lensMagnification, setLensMagnification] = useState(DEFAULT_LENS_MAGNIFICATION);
-  const [rimDirection, setRimDirection] = useState<-1 | 1>(DEFAULT_RIM_DIRECTION);
+  const [params, setParams] = useState<LiquidGlassParams>(
+    initialGlassSettings?.params ?? DEFAULT_GLASS_PARAMS
+  );
+  const [lensMagnification, setLensMagnification] = useState(
+    initialGlassSettings?.lensMagnification ?? DEFAULT_LENS_MAGNIFICATION
+  );
+  const [rimDirection, setRimDirection] = useState<-1 | 1>(
+    initialGlassSettings?.rimDirection ?? DEFAULT_RIM_DIRECTION
+  );
   const [activeTab, setActiveTab] = useState<TestTab>('tune');
   const [activeChip, setActiveChip] = useState('premium');
   const [backdrop, setBackdrop] = useState<BackdropPreset>('stripes');
   const [showMap, setShowMap] = useState(false);
   const [previewMapUrl, setPreviewMapUrl] = useState('');
   const [copied, setCopied] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
   const [svgSupported] = useState(() => supportsSvgBackdropFilter());
 
   useEffect(() => {
@@ -98,10 +114,25 @@ export function LiquidGlassTestScreen({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const handleSave = () => {
+    onSaveGlassSettings?.({
+      params,
+      lensMagnification,
+      rimDirection,
+    });
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2000);
+  };
+
   const handleReset = () => {
     setParams(DEFAULT_GLASS_PARAMS);
     setLensMagnification(DEFAULT_LENS_MAGNIFICATION);
     setRimDirection(DEFAULT_RIM_DIRECTION);
+    onSaveGlassSettings?.({
+      params: DEFAULT_GLASS_PARAMS,
+      lensMagnification: DEFAULT_LENS_MAGNIFICATION,
+      rimDirection: DEFAULT_RIM_DIRECTION,
+    });
   };
 
   const updateParam = <K extends keyof LiquidGlassParams>(key: K, value: LiquidGlassParams[K]) => {
@@ -198,9 +229,14 @@ export function LiquidGlassTestScreen({
           className="mx-auto flex h-[56px] max-w-lg items-center justify-between gap-2 px-3"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-black/25 text-lg shadow-inner">
-              {storeLogoEmoji}
-            </div>
+            <ShopLogo
+              emoji={storeLogoEmoji}
+              imageUrl={storeLogoImageUrl}
+              alt={storeName}
+              sizeClass="h-9 w-9"
+              emojiClass="text-lg"
+              className="bg-black/25"
+            />
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]">
                 {storeName}
@@ -494,24 +530,42 @@ export function LiquidGlassTestScreen({
             </div>
           </div>
 
-          {/* Copy / Reset Actions */}
-          <div className="flex gap-2 pt-1">
-            <button
-              type="button"
-              onClick={handleReset}
-              className="flex items-center justify-center gap-1.5 rounded-2xl bg-white/12 px-4 py-2.5 text-xs font-bold text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-slate-100 active:scale-95 transition-all cursor-pointer"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? 'တန်ဖိုးများ ကူးပြီးပါပြီ!' : 'တန်ဖိုးများ Copy ကူးမည်'}</span>
-            </button>
+          {/* Save / Copy / Reset Actions */}
+          <div className="space-y-2 pt-1">
+            {onSaveGlassSettings && (
+              <button
+                type="button"
+                data-testid="glass-save-btn"
+                onClick={handleSave}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-300 to-indigo-400 px-4 py-3 text-xs font-extrabold text-slate-950 shadow-lg shadow-cyan-500/20 active:scale-[0.98] transition-transform cursor-pointer"
+              >
+                {savedNotice ? <Check className="h-4 w-4 text-emerald-800" /> : <Save className="h-4 w-4" />}
+                <span>
+                  {savedNotice
+                    ? 'သိမ်းဆည်းပြီးပါပြီ! App တစ်ခုလုံး သုံးနေပါပြီ'
+                    : 'သိမ်းဆည်းပြီး App တစ်ခုလုံး သုံးမည်'}
+                </span>
+              </button>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleReset}
+                className="flex items-center justify-center gap-1.5 rounded-2xl bg-white/12 px-4 py-2.5 text-xs font-bold text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reset</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-white px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-slate-100 active:scale-95 transition-all cursor-pointer"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copied ? 'တန်ဖိုးများ ကူးပြီးပါပြီ!' : 'တန်ဖိုးများ Copy ကူးမည်'}</span>
+              </button>
+            </div>
           </div>
         </section>
 

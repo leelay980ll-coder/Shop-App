@@ -4,7 +4,7 @@ const MEDIA_DB_NAME = 'tg_store_media_db';
 const MEDIA_STORE_NAME = 'images';
 const MEDIA_DB_VERSION = 1;
 
-export type MediaKey = 'wallpaper' | 'login_bg';
+export type MediaKey = 'wallpaper' | 'login_bg' | 'shop_logo';
 
 function openMediaDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -102,6 +102,9 @@ export function buildStoreBackup(input: {
   }
   if (cleanProfile.loginBgImageUrl?.startsWith('data:')) {
     cleanProfile.loginBgImageUrl = '';
+  }
+  if (cleanProfile.storeLogoImageUrl?.startsWith('data:')) {
+    cleanProfile.storeLogoImageUrl = '';
   }
   return {
     version: 2,
