@@ -1,0 +1,6 @@
+{
+  "name": "မြန်မာ Telegram စတိုး",
+  "description": "Telegram Premium, Stars, TON နှင့် Digital Assets များကို Coin ဖြင့် ဝယ်ယူနိုင်သော Telegram Mini App စတိုး။",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

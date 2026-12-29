@@ -1,0 +1,1453 @@
+import { useState } from 'react';
+import {
+  Bot,
+  CheckCircle2,
+  Coins,
+  Copy,
+  Database,
+  Download,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  LogOut,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  Upload,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { WALLPAPER_PRESETS } from './AppWallpaper';
+import { getTranslations } from '../utils/i18n';
+import { compressImageFile } from '../utils/localDb';
+import { countPendingTopups } from '../utils/topupLogic';
+import {
+  DEFAULT_OWNER_STATS_ITEMS,
+  DEFAULT_STORE_CATEGORIES,
+  getEffectiveOwnerStats,
+  getEffectiveStoreCategories,
+  normalizeCategorySlug,
+  resolveLocalizedLabel,
+  resolveOwnerStatValue,
+} from '../utils/storeConfig';
+import type {
+  AppLanguage,
+  OrderRecord,
+  ProductItem,
+  StatAccent,
+  StoreCategoryItem,
+  StoreStats,
+  TopStatItem,
+  TopupRequest,
+  UserProfile,
+  WallpaperPreset,
+} from '../types';
+
+interface OwnerDashboardProps {
+  products: ProductItem[];
+  orders: OrderRecord[];
+  topupRequests: TopupRequest[];
+  stats: StoreStats;
+  userProfile: UserProfile;
+  lang?: AppLanguage;
+  onChangeLanguage?: (lang: AppLanguage) => void;
+  onClose: () => void;
+  onUpdateStatus: (orderId: string, status: OrderRecord['status'], notes?: string) => void;
+  onApproveTopup: (requestId: string) => boolean;
+  onRejectTopup: (requestId: string) => void;
+  onAdjustCoins: (delta: number) => void;
+  onAddProduct: (product: Omit<ProductItem, 'id'>) => void;
+  onDeleteProduct: (id: string) => void;
+  onUpdateUserProfile: (updated: Partial<UserProfile>) => void;
+  onExportBackup: () => string;
+  onImportBackup: (rawJson: string) => boolean;
+  onOpenGlassTuner?: () => void;
+  onLogoutOwner: () => void;
+}
+
+const ACCENT_TEXT_CLASS: Record<StatAccent, string> = {
+  emerald: 'text-emerald-400',
+  cyan: 'text-cyan-300',
+  indigo: 'text-indigo-300',
+  amber: 'text-amber-300',
+  rose: 'text-rose-300',
+};
+
+const ACCENT_DOT_CLASS: Record<StatAccent, string> = {
+  emerald: 'bg-emerald-400',
+  cyan: 'bg-cyan-400',
+  indigo: 'bg-indigo-400',
+  amber: 'bg-amber-400',
+  rose: 'bg-rose-400',
+};
+
+const ACCENT_OPTIONS: StatAccent[] = ['emerald', 'cyan', 'indigo', 'amber', 'rose'];
+
+export function OwnerDashboard({
+  products,
+  orders,
+  topupRequests,
+  stats,
+  userProfile,
+  lang = 'my',
+  onChangeLanguage,
+  onClose,
+  onUpdateStatus,
+  onApproveTopup,
+  onRejectTopup,
+  onAdjustCoins,
+  onAddProduct,
+  onDeleteProduct,
+  onUpdateUserProfile,
+  onExportBackup,
+  onImportBackup,
+  onOpenGlassTuner,
+  onLogoutOwner,
+}: OwnerDashboardProps) {
+  const t = getTranslations(lang);
+  const [activeTab, setActiveTab] = useState<'orders' | 'topups' | 'products' | 'add' | 'settings'>(
+    'orders'
+  );
+  const pendingTopupCount = countPendingTopups(topupRequests);
+  const [manualCoinInput, setManualCoinInput] = useState('100');
+  const [copiedBotUrl, setCopiedBotUrl] = useState(false);
+  const [dbFeedback, setDbFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Effective stats bar items & store categories
+  const statsItems = getEffectiveOwnerStats(userProfile.ownerStatsItems);
+  const categoryItems = getEffectiveStoreCategories(userProfile.storeCategories);
+
+  // New product form state
+  const [name, setName] = useState('');
+  const [subtitle, setSubtitle] = useState('');
+  const [priceUsd, setPriceUsd] = useState('15.00');
+  const [priceTon] = useState('2.5');
+  const [category, setCategory] = useState<ProductItem['category']>('telegram');
+  const [badge, setBadge] = useState('');
+  const [description, setDescription] = useState('');
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Settings state (Shop name, logo emoji, support link, wallpaper)
+  const [supportLinkInput, setSupportLinkInput] = useState(
+    userProfile.supportLink || 'https://t.me/myanmar_telegram_store'
+  );
+  const [storeNameInput, setStoreNameInput] = useState(
+    userProfile.storeName || 'မြန်မာ Telegram စတိုး'
+  );
+  const [storeLogoEmojiInput, setStoreLogoEmojiInput] = useState(
+    userProfile.storeLogoEmoji || '💎'
+  );
+  const [wallpaperPreset, setWallpaperPreset] = useState<WallpaperPreset>(
+    userProfile.wallpaperPreset || 'aurora'
+  );
+  const [wallpaperUrlInput, setWallpaperUrlInput] = useState(
+    userProfile.wallpaperImageUrl && !userProfile.wallpaperImageUrl.startsWith('data:')
+      ? userProfile.wallpaperImageUrl
+      : ''
+  );
+  const [uploadedWallpaper, setUploadedWallpaper] = useState(
+    userProfile.wallpaperImageUrl && userProfile.wallpaperImageUrl.startsWith('data:')
+      ? userProfile.wallpaperImageUrl
+      : ''
+  );
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null);
+
+  // Login Page Background state
+  const [loginBgPreset, setLoginBgPreset] = useState<WallpaperPreset>(
+    userProfile.loginBgPreset || 'aurora'
+  );
+  const [loginBgUrlInput, setLoginBgUrlInput] = useState(
+    userProfile.loginBgImageUrl && !userProfile.loginBgImageUrl.startsWith('data:')
+      ? userProfile.loginBgImageUrl
+      : ''
+  );
+  const [uploadedLoginBg, setUploadedLoginBg] = useState(
+    userProfile.loginBgImageUrl && userProfile.loginBgImageUrl.startsWith('data:')
+      ? userProfile.loginBgImageUrl
+      : ''
+  );
+  const [loginBgError, setLoginBgError] = useState<string | null>(null);
+
+  // New Top Stat item draft inputs
+  const [newStatMy, setNewStatMy] = useState('');
+  const [newStatEn, setNewStatEn] = useState('');
+  const [newStatVal, setNewStatVal] = useState('');
+  const [newStatAccent, setNewStatAccent] = useState<StatAccent>('cyan');
+
+  // New Category item draft inputs
+  const [newCatMy, setNewCatMy] = useState('');
+  const [newCatEn, setNewCatEn] = useState('');
+
+  const handleUpdateStatItem = (id: string, patch: Partial<TopStatItem>) => {
+    const updated = statsItems.map((item) => (item.id === id ? { ...item, ...patch } : item));
+    onUpdateUserProfile({ ownerStatsItems: updated });
+  };
+
+  const handleAddStatItem = () => {
+    if (!newStatMy.trim() && !newStatEn.trim()) return;
+    const newItem: TopStatItem = {
+      id: `stat-${Date.now().toString(36)}`,
+      labelMy: newStatMy.trim() || newStatEn.trim(),
+      labelEn: newStatEn.trim() || newStatMy.trim(),
+      value: newStatVal.trim() || '0',
+      accent: newStatAccent,
+    };
+    onUpdateUserProfile({ ownerStatsItems: [...statsItems, newItem] });
+    setNewStatMy('');
+    setNewStatEn('');
+    setNewStatVal('');
+  };
+
+  const handleDeleteStatItem = (id: string) => {
+    const next = statsItems.filter((item) => item.id !== id);
+    if (next.length === 0) return;
+    onUpdateUserProfile({ ownerStatsItems: next });
+  };
+
+  const handleResetStats = () => {
+    onUpdateUserProfile({ ownerStatsItems: DEFAULT_OWNER_STATS_ITEMS });
+  };
+
+  const handleUpdateCategoryItem = (id: string, patch: Partial<StoreCategoryItem>) => {
+    const updated = categoryItems.map((cat) => (cat.id === id ? { ...cat, ...patch } : cat));
+    onUpdateUserProfile({ storeCategories: updated });
+  };
+
+  const handleAddCategoryItem = () => {
+    if (!newCatMy.trim() && !newCatEn.trim()) return;
+    const baseSlug = normalizeCategorySlug(newCatEn || newCatMy);
+    const uniqueId = categoryItems.some((c) => c.id === baseSlug)
+      ? `${baseSlug}-${Date.now().toString(36)}`
+      : baseSlug;
+    const newCat: StoreCategoryItem = {
+      id: uniqueId,
+      labelMy: newCatMy.trim() || newCatEn.trim(),
+      labelEn: newCatEn.trim() || newCatMy.trim(),
+      isBuiltin: false,
+    };
+    onUpdateUserProfile({ storeCategories: [...categoryItems, newCat] });
+    setNewCatMy('');
+    setNewCatEn('');
+  };
+
+  const handleDeleteCategoryItem = (id: string) => {
+    const next = categoryItems.filter((cat) => cat.id !== id || cat.id === 'all');
+    onUpdateUserProfile({ storeCategories: next });
+  };
+
+  const handleResetCategories = () => {
+    onUpdateUserProfile({ storeCategories: DEFAULT_STORE_CATEGORIES });
+  };
+
+  const handleCreateProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+
+    onAddProduct({
+      name,
+      subtitle: subtitle || 'Official Telegram Asset',
+      priceUsd: parseFloat(priceUsd) || 10,
+      priceTon: parseFloat(priceTon) || 2,
+      priceCoins: Math.round((parseFloat(priceUsd) || 10) * 20),
+      category,
+      badge: badge.trim() || undefined,
+      popular: false,
+      imageKeyword: 'telegram_custom_digital_asset',
+      description: description || 'High quality digital item delivered instantly via Telegram.',
+      features: ['Instant delivery', 'Official guarantee', '24/7 Support'],
+    });
+
+    setName('');
+    setSubtitle('');
+    setBadge('');
+    setDescription('');
+    setSuccessMsg(t.ownerAddSuccess);
+    setTimeout(() => setSuccessMsg(null), 3000);
+    setActiveTab('products');
+  };
+
+  const handleWallpaperFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setWallpaperError(null);
+    try {
+      const compressed = await compressImageFile(file, 1080, 0.78);
+      setUploadedWallpaper(compressed);
+      setWallpaperUrlInput('');
+      setWallpaperPreset('custom');
+      onUpdateUserProfile({
+        wallpaperPreset: 'custom',
+        wallpaperImageUrl: compressed,
+      });
+    } catch {
+      setWallpaperError(
+        lang === 'en'
+          ? 'Could not load image. Please choose a JPG / PNG / WebP photo.'
+          : 'ပုံကို ဖွင့်၍မရပါ။ ဓာတ်ပုံဖိုင် (JPG / PNG / WebP) တစ်ခု ရွေးချယ်ပါ။'
+      );
+    }
+  };
+
+  const handleLoginBgFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLoginBgError(null);
+    try {
+      const compressed = await compressImageFile(file, 1080, 0.78);
+      setUploadedLoginBg(compressed);
+      setLoginBgUrlInput('');
+      setLoginBgPreset('custom');
+      onUpdateUserProfile({
+        loginBgPreset: 'custom',
+        loginBgImageUrl: compressed,
+      });
+    } catch {
+      setLoginBgError(
+        lang === 'en'
+          ? 'Could not load image. Please choose a JPG / PNG / WebP photo.'
+          : 'ပုံကို ဖွင့်၍မရပါ။ ဓာတ်ပုံဖိုင် (JPG / PNG / WebP) တစ်ခု ရွေးချယ်ပါ။'
+      );
+    }
+  };
+
+  const handleManualCoinAdjust = (sign: 1 | -1) => {
+    const amount = Math.abs(Math.round(Number(manualCoinInput) || 0));
+    if (amount <= 0) return;
+    onAdjustCoins(sign * amount);
+    setSuccessMsg(
+      lang === 'en'
+        ? `Updated Coin balance by ${sign > 0 ? '+' : '-'}${amount} Coins.`
+        : `Coin လက်ကျန်ကို ${sign > 0 ? '+' : '-'}${amount} Coins ပြင်ဆင်ပြီးပါပြီ။`
+    );
+    setTimeout(() => setSuccessMsg(null), 2500);
+  };
+
+  const miniAppUrl =
+    typeof window !== 'undefined' ? window.location.origin : 'https://your-mini-app-url.example';
+  const isPrivatePreviewUrl =
+    miniAppUrl.includes('ais-dev-') ||
+    miniAppUrl.includes('localhost') ||
+    miniAppUrl.includes('127.0.0.1') ||
+    !miniAppUrl.startsWith('https://');
+
+  const handleCopyBotUrl = () => {
+    try {
+      navigator.clipboard?.writeText(miniAppUrl);
+      setCopiedBotUrl(true);
+      setTimeout(() => setCopiedBotUrl(false), 1800);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleDownloadBackup = () => {
+    const json = onExportBackup();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tg-store-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const ok = typeof reader.result === 'string' ? onImportBackup(reader.result) : false;
+      setDbFeedback({
+        ok,
+        msg: ok ? t.ownerSettingsDbImported : t.ownerSettingsDbInvalid,
+      });
+      setTimeout(() => setDbFeedback(null), 3500);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleSaveSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUrl = wallpaperUrlInput.trim();
+    const finalCustomImage =
+      wallpaperPreset === 'custom'
+        ? trimmedUrl || uploadedWallpaper
+        : trimmedUrl || uploadedWallpaper;
+    const finalPreset: WallpaperPreset =
+      wallpaperPreset === 'custom' && !finalCustomImage ? 'aurora' : wallpaperPreset;
+
+    const trimmedLoginUrl = loginBgUrlInput.trim();
+    const finalLoginImage =
+      loginBgPreset === 'custom'
+        ? trimmedLoginUrl || uploadedLoginBg
+        : trimmedLoginUrl || uploadedLoginBg;
+    const finalLoginPreset: WallpaperPreset =
+      loginBgPreset === 'custom' && !finalLoginImage ? 'aurora' : loginBgPreset;
+
+    onUpdateUserProfile({
+      supportLink: supportLinkInput.trim(),
+      storeName: storeNameInput.trim() || 'မြန်မာ Telegram စတိုး',
+      storeLogoEmoji: storeLogoEmojiInput.trim() || '💎',
+      wallpaperPreset: finalPreset,
+      wallpaperImageUrl: finalCustomImage,
+      loginBgPreset: finalLoginPreset,
+      loginBgImageUrl: finalLoginImage,
+    });
+    setSuccessMsg(t.ownerSettingsSavedMsg);
+    setTimeout(() => setSuccessMsg(null), 3000);
+  };
+
+  const selectableCategories = categoryItems.filter((c) => c.id !== 'all');
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <button
+        type="button"
+        aria-label={t.closeAria}
+        onClick={onClose}
+        className="fixed inset-0 bg-black/75 backdrop-blur-md cursor-pointer"
+      />
+
+      <div className="relative z-10 w-full max-w-4xl rounded-3xl clear-glass-sheet p-5 sm:p-6 text-slate-100 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-4 shrink-0">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-tr from-amber-500 to-indigo-600 text-white font-bold shadow-lg shadow-amber-500/25">
+              👑
+            </div>
+            <div className="min-w-0">
+              <h2 className="truncate text-base sm:text-lg font-bold tracking-tight text-white">
+                {t.ownerDashTitle}
+              </h2>
+              <p className="truncate text-xs text-slate-400">{t.ownerDashSub}</p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {onChangeLanguage && (
+              <button
+                type="button"
+                onClick={() => onChangeLanguage(lang === 'my' ? 'en' : 'my')}
+                className="rounded-2xl clear-glass-control px-3 py-2 text-xs font-bold text-cyan-200 hover:text-white cursor-pointer active:scale-95"
+              >
+                {lang === 'my' ? 'ENG' : 'MY'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onLogoutOwner}
+              aria-label={t.ownerLogoutBtn}
+              title={t.ownerLogoutBtn}
+              className="inline-flex items-center gap-1.5 rounded-2xl clear-glass-control px-2.5 sm:px-3 py-2 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer transition-all active:scale-95"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t.ownerLogoutBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.closeAria}
+              className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Dynamic Owner-Editable Top Stats Bar */}
+        <div
+          data-testid="owner-stats-bar"
+          className="my-4 grid grid-cols-2 gap-3 sm:grid-cols-4 shrink-0 max-h-[168px] overflow-y-auto pr-0.5"
+        >
+          {statsItems.map((item) => (
+            <div key={item.id} className="rounded-2xl clear-glass-card p-3.5">
+              <p className="truncate text-xs text-slate-400">
+                {resolveLocalizedLabel(lang, item.labelMy, item.labelEn)}
+              </p>
+              <p
+                className={`mt-1 truncate font-mono text-lg sm:text-xl font-bold tabular-nums ${
+                  ACCENT_TEXT_CLASS[item.accent] ?? 'text-cyan-300'
+                }`}
+              >
+                {resolveOwnerStatValue(item, stats, products.length)}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* Navigation tabs */}
+        <div className="flex gap-2 border-b border-white/10 pb-3 shrink-0 overflow-x-auto scrollbar-none">
+          <button
+            type="button"
+            onClick={() => setActiveTab('orders')}
+            className={`rounded-2xl px-4 py-2.5 text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+              activeTab === 'orders'
+                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/25 font-bold'
+                : 'clear-glass-control text-slate-300 hover:text-white'
+            }`}
+          >
+            📦 {t.ownerTabOrders} ({orders.length})
+          </button>
+          <button
+            type="button"
+            data-testid="owner-tab-topups"
+            onClick={() => setActiveTab('topups')}
+            className={`rounded-2xl px-4 py-2.5 text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+              activeTab === 'topups'
+                ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/25 font-bold'
+                : 'clear-glass-control text-amber-200 hover:text-white'
+            }`}
+          >
+            💰 {t.ownerTabTopups} ({pendingTopupCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('products')}
+            className={`rounded-2xl px-4 py-2.5 text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+              activeTab === 'products'
+                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/25 font-bold'
+                : 'clear-glass-control text-slate-300 hover:text-white'
+            }`}
+          >
+            🏷️ {t.ownerTabProducts} ({products.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('add')}
+            className={`rounded-2xl px-4 py-2.5 text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+              activeTab === 'add'
+                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/25 font-bold'
+                : 'clear-glass-control text-slate-300 hover:text-white'
+            }`}
+          >
+            ➕ {t.ownerTabAdd}
+          </button>
+          <button
+            type="button"
+            data-testid="owner-tab-settings"
+            onClick={() => setActiveTab('settings')}
+            className={`rounded-2xl px-4 py-2.5 text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+              activeTab === 'settings'
+                ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/25 font-bold'
+                : 'clear-glass-control text-slate-300 hover:text-white'
+            }`}
+          >
+            ⚙️ {t.ownerTabSettings}
+          </button>
+        </div>
+
+        {/* Tab content */}
+        <div className="flex-1 overflow-y-auto py-4 space-y-4">
+          {successMsg && (
+            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/40 p-3 text-xs text-emerald-300 flex items-center gap-2 backdrop-blur-md">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          {activeTab === 'orders' && (
+            <div className="space-y-3">
+              {orders.length === 0 ? (
+                <p className="py-12 text-center text-sm text-slate-500">{t.ownerOrdersEmpty}</p>
+              ) : (
+                orders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-3xl clear-glass-card p-4 transition-all"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-cyan-300">{ord.orderNumber}</span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            ord.status === 'completed'
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                              : ord.status === 'pending'
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                              : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                          }`}
+                        >
+                          {ord.status === 'completed' ? t.statusCompleted : t.statusPending}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-white">{ord.productName}</p>
+                      <p className="text-xs text-slate-400">
+                        {t.ownerBuyerLabel}{' '}
+                        <span className="text-cyan-300">@{ord.buyerTelegramUsername}</span> ·{' '}
+                        {t.ownerRecipientLabel}{' '}
+                        <span className="text-white font-mono">{ord.targetUsernameOrNumber}</span>
+                      </p>
+                    </div>
+
+                    <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
+                      <div className="text-left sm:text-right">
+                        <p className="font-mono text-sm font-bold text-amber-300">{ord.amountCoins} Coins</p>
+                        <p className="font-mono text-xs text-slate-400">${ord.amountUsd.toFixed(2)}</p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {ord.status !== 'completed' && (
+                          <button
+                            type="button"
+                            onClick={() => onUpdateStatus(ord.id, 'completed', 'Approved & Delivered')}
+                            className="rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 cursor-pointer active:scale-95"
+                          >
+                            {t.ownerApproveBtn}
+                          </button>
+                        )}
+                        {ord.status !== 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => onUpdateStatus(ord.id, 'pending', 'Marked Pending')}
+                            className="rounded-xl clear-glass-control px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer active:scale-95"
+                          >
+                            {t.ownerMarkPendingBtn}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {activeTab === 'topups' && (
+            <div className="space-y-4">
+              {/* Manual Coin Adjust Tool */}
+              <div className="rounded-2xl border border-amber-400/25 bg-amber-500/[0.08] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                    <Coins className="h-4 w-4 text-amber-300" />
+                    {t.ownerManualCoinTitle}
+                  </span>
+                  <span className="font-mono text-xs font-bold text-white">
+                    @{userProfile.username}: {userProfile.balanceCoins} Coins
+                  </span>
+                </div>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    value={manualCoinInput}
+                    onChange={(e) => setManualCoinInput(e.target.value)}
+                    placeholder={t.ownerManualCoinAmountPh}
+                    className="min-w-0 flex-1 rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 font-mono text-sm text-white focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="manual-coin-add-btn"
+                    onClick={() => handleManualCoinAdjust(1)}
+                    className="rounded-xl bg-emerald-500/25 px-3.5 py-2 text-xs font-bold text-emerald-200 border border-emerald-500/30 hover:bg-emerald-500/35 cursor-pointer active:scale-95"
+                  >
+                    {t.ownerManualCoinAddBtn}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="manual-coin-sub-btn"
+                    onClick={() => handleManualCoinAdjust(-1)}
+                    className="rounded-xl bg-rose-500/20 px-3.5 py-2 text-xs font-bold text-rose-200 border border-rose-500/30 hover:bg-rose-500/30 cursor-pointer active:scale-95"
+                  >
+                    {t.ownerManualCoinSubBtn}
+                  </button>
+                </div>
+              </div>
+
+              {/* Pending / Recent Topup Requests */}
+              {topupRequests.length === 0 ? (
+                <p className="py-12 text-center text-sm text-slate-400">{t.ownerTopupsEmpty}</p>
+              ) : (
+                <div className="space-y-3">
+                  {topupRequests.map((req) => (
+                    <div
+                      key={req.id}
+                      data-testid={`topup-row-${req.requestNumber}`}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-3xl clear-glass-card p-4"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-cyan-300">
+                            {req.requestNumber}
+                          </span>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                              req.status === 'approved'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : req.status === 'rejected'
+                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            }`}
+                          >
+                            {req.status === 'approved'
+                              ? t.topupStatusApproved
+                              : req.status === 'rejected'
+                              ? t.topupStatusRejected
+                              : t.topupStatusPending}
+                          </span>
+                          <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] text-slate-200 uppercase">
+                            {req.provider}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-white">
+                          {req.buyerFullName}{' '}
+                          <span className="font-mono text-xs font-normal text-cyan-300">
+                            @{req.buyerTelegramUsername}
+                          </span>
+                        </p>
+                        <p className="font-mono text-xs text-slate-300">
+                          Slip Ref: <span className="text-white">{req.transactionRef}</span> ·{' '}
+                          {req.priceKyat.toLocaleString()} {t.topupCurrency}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-col w-full sm:w-auto sm:items-end gap-2.5 shrink-0 border-t border-white/10 pt-3 sm:border-t-0 sm:pt-0">
+                        <p className="font-mono text-base font-bold text-amber-300 whitespace-nowrap">
+                          +{req.coins} Coins
+                        </p>
+                        {req.status === 'pending' && (
+                          <div className="flex w-full sm:w-auto items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid={`approve-topup-${req.requestNumber}`}
+                              onClick={() => {
+                                const ok = onApproveTopup(req.id);
+                                if (ok) {
+                                  setSuccessMsg(
+                                    lang === 'en'
+                                      ? `Approved ${req.requestNumber} (+${req.coins} Coins credited).`
+                                      : `${req.requestNumber} အတည်ပြုပြီး (+${req.coins} Coins ထည့်ပြီးပါပြီ)။`
+                                  );
+                                  setTimeout(() => setSuccessMsg(null), 3000);
+                                }
+                              }}
+                              className="inline-flex flex-1 sm:flex-initial items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-500/25 px-3 py-2 text-xs font-bold text-emerald-200 border border-emerald-500/35 hover:bg-emerald-500/35 cursor-pointer active:scale-95"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                              <span>{t.ownerTopupApproveBtn}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`reject-topup-${req.requestNumber}`}
+                              onClick={() => onRejectTopup(req.id)}
+                              className="inline-flex flex-1 sm:flex-initial items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-semibold text-rose-200 border border-rose-500/30 hover:bg-rose-500/30 cursor-pointer active:scale-95"
+                            >
+                              <XCircle className="h-3.5 w-3.5 shrink-0" />
+                              <span>{t.ownerTopupRejectBtn}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'products' && (
+            <div className="space-y-3">
+              {products.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 rounded-3xl clear-glass-card p-4"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-300 uppercase">
+                        {item.category}
+                      </span>
+                      {item.badge && (
+                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-white truncate">{item.name}</p>
+                    <p className="text-xs text-slate-400 truncate">{item.subtitle}</p>
+                  </div>
+
+                  <div className="flex items-center gap-4 shrink-0">
+                    <div className="text-right">
+                      <p className="font-mono text-sm font-bold text-amber-300">{item.priceCoins} Coins</p>
+                      <p className="font-mono text-xs text-slate-400">${item.priceUsd.toFixed(2)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProduct(item.id)}
+                      aria-label="Delete"
+                      className="rounded-xl p-2 text-rose-400 hover:bg-rose-500/20 cursor-pointer active:scale-95"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'add' && (
+            <form onSubmit={handleCreateProduct} className="space-y-4 max-w-xl mx-auto py-2">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-300">{t.ownerAddNameLabel}</label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={t.ownerAddNamePh}
+                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">{t.ownerAddPriceLabel}</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    required
+                    value={priceUsd}
+                    onChange={(e) => setPriceUsd(e.target.value)}
+                    placeholder="15.00"
+                    className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 font-mono text-sm text-white focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">{t.ownerAddCategoryLabel}</label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white focus:border-cyan-500 focus:outline-none"
+                  >
+                    {selectableCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {resolveLocalizedLabel(lang, cat.labelMy, cat.labelEn)}
+                      </option>
+                    ))}
+                    <option value="crypto">Crypto & Assets</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">{t.ownerAddBadgeLabel}</label>
+                  <input
+                    type="text"
+                    value={badge}
+                    onChange={(e) => setBadge(e.target.value)}
+                    placeholder={t.ownerAddBadgePh}
+                    className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-300">{t.ownerAddSubLabel}</label>
+                  <input
+                    type="text"
+                    value={subtitle}
+                    onChange={(e) => setSubtitle(e.target.value)}
+                    placeholder={t.ownerAddSubPh}
+                    className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-300">{t.ownerAddDescLabel}</label>
+                <textarea
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder={t.ownerAddDescPh}
+                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none resize-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-2xl bg-gradient-to-r from-cyan-500 to-indigo-600 py-3.5 text-sm font-bold text-white shadow-lg active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <Plus className="h-4 w-4" />
+                <span>{t.ownerAddSubmitBtn}</span>
+              </button>
+            </form>
+          )}
+
+          {activeTab === 'settings' && (
+            <form onSubmit={handleSaveSettings} className="space-y-4 max-w-xl mx-auto py-2">
+              {/* Language Selector */}
+              {onChangeLanguage && (
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+                  <span className="flex items-center gap-2 text-xs font-bold text-white">
+                    <Globe className="h-4 w-4 text-cyan-300" />
+                    {t.ownerSettingsLanguage}
+                  </span>
+                  <div className="inline-flex rounded-xl bg-slate-950/80 p-1 ring-1 ring-white/10">
+                    <button
+                      type="button"
+                      onClick={() => onChangeLanguage('my')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                        lang === 'my' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      မြန်မာ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLanguage('en')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                        lang === 'en' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      ENG
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-white">{t.ownerSettingsShopName}</label>
+                <input
+                  type="text"
+                  required
+                  value={storeNameInput}
+                  onChange={(e) => setStoreNameInput(e.target.value)}
+                  placeholder="မြန်မာ Telegram စတိုး"
+                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-white">{t.ownerSettingsLogo}</label>
+                <input
+                  type="text"
+                  maxLength={4}
+                  required
+                  value={storeLogoEmojiInput}
+                  onChange={(e) => setStoreLogoEmojiInput(e.target.value)}
+                  placeholder="💎"
+                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 text-sm text-white focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-white">{t.ownerSettingsSupport}</label>
+                <input
+                  type="url"
+                  required
+                  value={supportLinkInput}
+                  onChange={(e) => setSupportLinkInput(e.target.value)}
+                  placeholder="https://t.me/your_channel"
+                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 font-mono text-sm text-white focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+
+              {/* Owner-Editable Top Stats Bar Manager */}
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-white">
+                    <TrendingUp className="h-4 w-4 text-emerald-300" />
+                    {t.ownerSettingsStatsTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetStats}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t.ownerSettingsStatsReset}
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {statsItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-white/10 bg-slate-950/60 p-2.5 space-y-2"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={item.labelMy}
+                          onChange={(e) => handleUpdateStatItem(item.id, { labelMy: e.target.value })}
+                          placeholder={t.ownerSettingsStatsPhMy}
+                          className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={item.labelEn}
+                          onChange={(e) => handleUpdateStatItem(item.id, { labelEn: e.target.value })}
+                          placeholder={t.ownerSettingsStatsPhEn}
+                          className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={item.value ?? ''}
+                          onChange={(e) => handleUpdateStatItem(item.id, { value: e.target.value })}
+                          placeholder={
+                            item.builtinKey
+                              ? t.ownerSettingsStatsPhVal
+                              : 'Value (e.g. 120+)'
+                          }
+                          className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                        />
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {ACCENT_OPTIONS.map((acc) => (
+                            <button
+                              key={acc}
+                              type="button"
+                              aria-label={acc}
+                              onClick={() => handleUpdateStatItem(item.id, { accent: acc })}
+                              className={`h-4 w-4 rounded-full cursor-pointer transition-transform ${
+                                ACCENT_DOT_CLASS[acc]
+                              } ${item.accent === acc ? 'ring-2 ring-white scale-110' : 'opacity-45 hover:opacity-80'}`}
+                            />
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteStatItem(item.id)}
+                          disabled={statsItems.length <= 1}
+                          aria-label="Delete stat"
+                          className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Add new Stat item row */}
+                <div className="rounded-xl border border-dashed border-white/20 bg-white/[0.02] p-2.5 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={newStatMy}
+                      onChange={(e) => setNewStatMy(e.target.value)}
+                      placeholder={t.ownerSettingsStatsPhMy}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newStatEn}
+                      onChange={(e) => setNewStatEn(e.target.value)}
+                      placeholder={t.ownerSettingsStatsPhEn}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newStatVal}
+                      onChange={(e) => setNewStatVal(e.target.value)}
+                      placeholder="Value (e.g. 24/7)"
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {ACCENT_OPTIONS.map((acc) => (
+                        <button
+                          key={acc}
+                          type="button"
+                          aria-label={acc}
+                          onClick={() => setNewStatAccent(acc)}
+                          className={`h-4 w-4 rounded-full cursor-pointer ${ACCENT_DOT_CLASS[acc]} ${
+                            newStatAccent === acc ? 'ring-2 ring-white scale-110' : 'opacity-45'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddStatItem}
+                      data-testid="add-stat-btn"
+                      className="rounded-lg bg-emerald-500/25 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/35 cursor-pointer"
+                    >
+                      {t.ownerSettingsStatsAdd}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Owner-Editable Storefront Category Bar Headings */}
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-white">
+                    <Layers className="h-4 w-4 text-indigo-300" />
+                    {t.ownerSettingsCatsTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetCategories}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t.ownerSettingsStatsReset}
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {categoryItems.map((cat) => (
+                    <div key={cat.id} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={cat.labelMy}
+                        onChange={(e) => handleUpdateCategoryItem(cat.id, { labelMy: e.target.value })}
+                        placeholder={t.ownerSettingsCatsPhMy}
+                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={cat.labelEn}
+                        onChange={(e) => handleUpdateCategoryItem(cat.id, { labelEn: e.target.value })}
+                        placeholder={t.ownerSettingsCatsPhEn}
+                        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-cyan-500 focus:outline-none"
+                      />
+                      {cat.id !== 'all' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCategoryItem(cat.id)}
+                          aria-label="Delete category"
+                          className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/20 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <span className="w-6 shrink-0" />
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={newCatMy}
+                    onChange={(e) => setNewCatMy(e.target.value)}
+                    placeholder={t.ownerSettingsCatsPhMy}
+                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={newCatEn}
+                    onChange={(e) => setNewCatEn(e.target.value)}
+                    placeholder={t.ownerSettingsCatsPhEn}
+                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCategoryItem}
+                    data-testid="add-cat-btn"
+                    className="rounded-lg bg-indigo-500/25 px-3 py-1.5 text-xs font-bold text-indigo-200 hover:bg-indigo-500/35 cursor-pointer shrink-0"
+                  >
+                    {t.ownerSettingsCatsAdd}
+                  </button>
+                </div>
+              </div>
+
+              {/* App Wallpaper Customization */}
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-white">
+                    <ImageIcon className="h-4 w-4 text-cyan-300" />
+                    {t.ownerSettingsWallpaper}
+                  </span>
+                  {wallpaperPreset === 'custom' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadedWallpaper('');
+                        setWallpaperUrlInput('');
+                        setWallpaperPreset('aurora');
+                        onUpdateUserProfile({ wallpaperPreset: 'aurora', wallpaperImageUrl: '' });
+                      }}
+                      className="text-[11px] font-semibold text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      {t.ownerSettingsRemoveImg}
+                    </button>
+                  )}
+                </div>
+
+                {/* Preset Gradient Swatches */}
+                <div className="grid grid-cols-5 gap-2">
+                  {WALLPAPER_PRESETS.map((wp) => {
+                    const selected = wallpaperPreset === wp.id;
+                    return (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        onClick={() => {
+                          setWallpaperPreset(wp.id);
+                          onUpdateUserProfile({ wallpaperPreset: wp.id });
+                        }}
+                        className={`group flex flex-col items-center gap-1 rounded-xl p-1 transition-transform active:scale-95 cursor-pointer ${
+                          selected ? 'ring-2 ring-cyan-300 bg-white/10' : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className="h-10 w-full rounded-lg shadow-inner"
+                          style={{ background: wp.preview }}
+                        />
+                        <span className="text-[10px] font-medium text-slate-200">{wp.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Upload Custom Wallpaper from Phone */}
+                <div className="space-y-2 pt-1">
+                  <label className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-white/25 bg-white/5 py-3 text-xs font-semibold text-cyan-200 hover:bg-white/10 cursor-pointer transition-colors">
+                    <Upload className="h-4 w-4" />
+                    <span>{t.ownerSettingsUploadImg}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleWallpaperFileChange}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {uploadedWallpaper && wallpaperPreset === 'custom' && (
+                    <div className="relative overflow-hidden rounded-xl border border-white/15">
+                      <img
+                        src={uploadedWallpaper}
+                        alt="Custom wallpaper preview"
+                        className="h-24 w-full object-cover"
+                      />
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    value={wallpaperUrlInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setWallpaperUrlInput(val);
+                      if (val.trim().startsWith('http')) {
+                        setWallpaperPreset('custom');
+                        onUpdateUserProfile({
+                          wallpaperPreset: 'custom',
+                          wallpaperImageUrl: val.trim(),
+                        });
+                      }
+                    }}
+                    placeholder={t.ownerSettingsImgUrlPh}
+                    className="w-full rounded-2xl border border-white/10 bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+
+                  {wallpaperError && <p className="text-[11px] text-rose-400">{wallpaperError}</p>}
+                </div>
+              </div>
+
+              {/* Login Page Background Customization */}
+              <div
+                data-testid="owner-login-bg-card"
+                className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.04] p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-white">
+                    <ImageIcon className="h-4 w-4 text-fuchsia-300" />
+                    {t.ownerSettingsLoginBgTitle}
+                  </span>
+                  {loginBgPreset === 'custom' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadedLoginBg('');
+                        setLoginBgUrlInput('');
+                        setLoginBgPreset('aurora');
+                        onUpdateUserProfile({ loginBgPreset: 'aurora', loginBgImageUrl: '' });
+                      }}
+                      className="text-[11px] font-semibold text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      {t.ownerSettingsRemoveImg}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-5 gap-2">
+                  {WALLPAPER_PRESETS.map((wp) => {
+                    const selected = loginBgPreset === wp.id;
+                    return (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        onClick={() => {
+                          setLoginBgPreset(wp.id);
+                          onUpdateUserProfile({ loginBgPreset: wp.id });
+                        }}
+                        className={`group flex flex-col items-center gap-1 rounded-xl p-1 transition-transform active:scale-95 cursor-pointer ${
+                          selected ? 'ring-2 ring-fuchsia-300 bg-white/10' : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className="h-10 w-full rounded-lg shadow-inner"
+                          style={{ background: wp.preview }}
+                        />
+                        <span className="text-[10px] font-medium text-slate-200">{wp.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <label className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-white/25 bg-white/5 py-3 text-xs font-semibold text-fuchsia-200 hover:bg-white/10 cursor-pointer transition-colors">
+                    <Upload className="h-4 w-4" />
+                    <span>{t.ownerSettingsLoginBgUpload}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleLoginBgFileChange}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {uploadedLoginBg && loginBgPreset === 'custom' && (
+                    <div className="relative overflow-hidden rounded-xl border border-white/15">
+                      <img
+                        src={uploadedLoginBg}
+                        alt="Custom login background preview"
+                        className="h-24 w-full object-cover"
+                      />
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    value={loginBgUrlInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLoginBgUrlInput(val);
+                      if (val.trim().startsWith('http')) {
+                        setLoginBgPreset('custom');
+                        onUpdateUserProfile({
+                          loginBgPreset: 'custom',
+                          loginBgImageUrl: val.trim(),
+                        });
+                      }
+                    }}
+                    placeholder="https://... (Login Background URL)"
+                    className="w-full rounded-2xl border border-white/10 bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-fuchsia-400 focus:outline-none"
+                  />
+
+                  {loginBgError && <p className="text-[11px] text-rose-400">{loginBgError}</p>}
+                </div>
+              </div>
+
+              {/* Telegram Bot Connection Guide */}
+              <div
+                data-testid="owner-bot-guide-card"
+                className="space-y-3 rounded-2xl border border-cyan-500/25 bg-cyan-950/20 p-4"
+              >
+                <span className="flex items-center gap-2 text-xs font-bold text-cyan-200">
+                  <Bot className="h-4 w-4 text-cyan-300" />
+                  {t.ownerSettingsBotGuideTitle}
+                </span>
+                <ol className="space-y-1.5 text-xs text-slate-200 list-decimal list-inside leading-relaxed">
+                  <li>{t.ownerSettingsBotStep1}</li>
+                  <li>{t.ownerSettingsBotStep2}</li>
+                  <li>{t.ownerSettingsBotStep3}</li>
+                </ol>
+                {isPrivatePreviewUrl && (
+                  <div
+                    data-testid="bot-url-warning"
+                    className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200 leading-relaxed"
+                  >
+                    {lang === 'en'
+                      ? 'Warning: Do NOT paste this private preview/localhost URL into @BotFather (Telegram will show Google 403 or "https is required"). Publish the app first, then paste the public https:// URL (not t.me/...).'
+                      : 'သတိပေးချက်: ယခု URL သည် အတွင်းပိုင်း Preview လင့်ခ်ဖြစ်သဖြင့် @BotFather ထဲ တိုက်ရိုက်မထည့်ပါနှင့် (Google 403 / https error ပြပါမည်)။ App ကို အရင် Publish လုပ်ပြီး ရရှိလာသော Public https:// လင့်ခ်ကိုသာ ထည့်ပါ (t.me/... မထည့်ရ)။'}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2">
+                  <span className="truncate font-mono text-[11px] text-cyan-200">{miniAppUrl}</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyBotUrl}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-cyan-500/20 px-2.5 py-1 text-[11px] font-bold text-cyan-100 hover:bg-cyan-500/30 cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>{copiedBotUrl ? t.topupCopiedBtn : t.ownerSettingsCopyUrl}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Local IndexedDB + JSON Backup Export / Import */}
+              <div
+                data-testid="owner-db-backup-card"
+                className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.04] p-4"
+              >
+                <span className="flex items-center gap-2 text-xs font-bold text-white">
+                  <Database className="h-4 w-4 text-emerald-300" />
+                  {t.ownerSettingsDbTitle}
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadBackup}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500/20 py-2.5 text-xs font-bold text-emerald-200 border border-emerald-500/30 hover:bg-emerald-500/30 cursor-pointer active:scale-95"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{t.ownerSettingsExportBtn}</span>
+                  </button>
+                  <label className="flex items-center justify-center gap-2 rounded-xl bg-indigo-500/20 py-2.5 text-xs font-bold text-indigo-200 border border-indigo-500/30 hover:bg-indigo-500/30 cursor-pointer active:scale-95">
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{t.ownerSettingsImportBtn}</span>
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={handleImportBackupFile}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                {dbFeedback && (
+                  <p
+                    className={`text-xs font-medium ${
+                      dbFeedback.ok ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                  >
+                    {dbFeedback.msg}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-2xl bg-cyan-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>{t.ownerSettingsSaveBtn}</span>
+              </button>
+
+              {onOpenGlassTuner && (
+                <button
+                  type="button"
+                  onClick={onOpenGlassTuner}
+                  className="w-full rounded-2xl clear-glass-control py-3 text-xs font-semibold text-cyan-200 hover:text-white active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>{t.ownerSettingsTunerBtn}</span>
+                </button>
+              )}
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
