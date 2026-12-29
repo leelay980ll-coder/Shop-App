@@ -21,6 +21,7 @@ import {
   getEffectivePaymentAccounts,
   resolvePaymentProviderLabel,
 } from '../utils/storeConfig';
+import { doesRecordBelongToUser } from '../utils/userWalletDb';
 
 interface CoinTopupModalProps {
   userProfile: UserProfile;
@@ -66,13 +67,9 @@ export function CoinTopupModal({
   const userRecentRequests = useMemo(
     () =>
       topupRequests
-        .filter(
-          (req) =>
-            req.buyerTelegramId === userProfile.telegramId ||
-            req.buyerTelegramUsername.toLowerCase() === userProfile.username.toLowerCase()
-        )
+        .filter((req) => doesRecordBelongToUser(req, userProfile))
         .slice(0, 4),
-    [topupRequests, userProfile.telegramId, userProfile.username]
+    [topupRequests, userProfile]
   );
 
   const handleCopy = () => {

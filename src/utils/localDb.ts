@@ -3,7 +3,8 @@ import type { OrderRecord, ProductItem, StoreStats, TopupRequest, UserProfile } 
 const MEDIA_DB_NAME = 'tg_store_media_db';
 const MEDIA_STORE_NAME = 'images';
 const WALLET_STORE_NAME = 'wallet_db';
-const MEDIA_DB_VERSION = 2;
+const APP_DB_STORE_NAME = 'app_db';
+const MEDIA_DB_VERSION = 3;
 
 export type MediaKey = 'wallpaper' | 'login_bg' | 'shop_logo';
 
@@ -20,10 +21,58 @@ function openMediaDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(WALLET_STORE_NAME)) {
           db.createObjectStore(WALLET_STORE_NAME);
         }
+        if (!db.objectStoreNames.contains(APP_DB_STORE_NAME)) {
+          db.createObjectStore(APP_DB_STORE_NAME);
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
     } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveAppDbSnapshot(snapshot: unknown): Promise<boolean> {
+  const db = await openMediaDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(APP_DB_STORE_NAME, 'readwrite');
+      tx.objectStore(APP_DB_STORE_NAME).put(snapshot, 'full_state');
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadAppDbSnapshot<T>(): Promise<T | null> {
+  const db = await openMediaDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(APP_DB_STORE_NAME, 'readonly');
+      const req = tx.objectStore(APP_DB_STORE_NAME).get('full_state');
+      req.onsuccess = () => {
+        const val = req.result ? (req.result as T) : null;
+        db.close();
+        resolve(val);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
       resolve(null);
     }
   });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -37,9 +37,17 @@ export function CheckoutModal({
   onDeductCoins,
   onCompleteOrder,
 }: CheckoutModalProps) {
-  const [targetAccount, setTargetAccount] = useState(`@${userProfile.username}`);
+  const [targetAccount, setTargetAccount] = useState(
+    userProfile.username ? `@${userProfile.username}` : ''
+  );
   const [insufficientError, setInsufficientError] = useState(false);
   const [successOrderNumber, setSuccessOrderNumber] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTargetAccount(userProfile.username ? `@${userProfile.username}` : '');
+    setInsufficientError(false);
+    setSuccessOrderNumber(null);
+  }, [product?.id, userProfile.username]);
 
   if (!product) return null;
 

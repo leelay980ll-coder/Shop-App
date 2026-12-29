@@ -101,3 +101,67 @@ test('purchase rejects cleanly when coins are insufficient without mutating bala
   assert.equal(failPurchase.error, 'INSUFFICIENT_COINS');
   assert.equal(findWalletEntry(failPurchase.state.wallets, { telegramId: '777' })?.balanceCoins, 100);
 });
+
+import {
+  doesRecordBelongToUser,
+  resolveUserPersonalSettings,
+  updateUserPersonalSettingsInMap,
+} from './userWalletDb.ts';
+import type { UserPersonalSettings } from '../types.ts';
+
+test('doesRecordBelongToUser strictly isolates orders & topups and never leaks on empty IDs', () => {
+  const aliceOrder = {
+    buyerUserKey: 'id:111111',
+    buyerTelegramId: '111111',
+    buyerTelegramUsername: 'alice_mm',
+  };
+  const emptyOrder = {
+    buyerTelegramId: '',
+    buyerTelegramUsername: '',
+  };
+  const legacyOrder = {
+    buyerTelegramId: '98471022',
+    buyerTelegramUsername: 'kyaw_zin_win',
+  };
+
+  assert.equal(
+    doesRecordBelongToUser(aliceOrder, { telegramId: '111111', username: 'alice_mm' }),
+    true
+  );
+  assert.equal(
+    doesRecordBelongToUser(aliceOrder, { telegramId: '222222', username: 'bob_mm' }),
+    false
+  );
+  assert.equal(
+    doesRecordBelongToUser(emptyOrder, { telegramId: '', username: '' }),
+    false
+  );
+  assert.equal(
+    doesRecordBelongToUser(legacyOrder, { telegramId: '111111', username: 'alice_mm' }),
+    false
+  );
+});
+
+test('personal user settings (language, phone) stay strictly isolated per user', () => {
+  let prefs: Record<string, UserPersonalSettings> = {};
+  prefs = updateUserPersonalSettingsInMap(
+    prefs,
+    { telegramId: '111111', username: 'alice_mm', fullName: 'Alice' },
+    { language: 'en', phone: '099111222' }
+  );
+
+  const aliceSettings = resolveUserPersonalSettings(prefs, {
+    telegramId: '111111',
+    username: 'alice_mm',
+  });
+  const bobSettings = resolveUserPersonalSettings(prefs, {
+    telegramId: '222222',
+    username: 'bob_mm',
+  });
+
+  assert.equal(aliceSettings.language, 'en');
+  assert.equal(aliceSettings.phone, '099111222');
+  assert.equal(bobSettings.language, 'my');
+  assert.equal(bobSettings.phone, '');
+});
+

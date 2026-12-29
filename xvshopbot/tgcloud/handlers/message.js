@@ -1,13 +1,18 @@
 import { kv, tasks } from 'sdk';
 import {
-  buildMarkdownTable,
+  EMOJI_SLOT_MAP,
   escapeHtml,
   formatMmk,
   normalizeHttpsAppUrl,
   normalizeTelegramLink,
   parseAdminNumberArg,
+  parseTgEmojiInput,
+  quoteBlock,
+  renderSlotEmoji,
+  renderTelegramEntitiesToHtml,
 } from '../lib/formatters.js';
 import {
+  buildAdminEmojiPanelView,
   buildAdminPanelView,
   buildBanView,
   buildCatalogView,
@@ -24,6 +29,7 @@ import {
   createTopupSubmission,
   ensureStoreSeeded,
   getProductBySlug,
+  getStatsSummary,
   getStoreConfig,
   listActivePaymentAccounts,
   listActiveProducts,
@@ -36,7 +42,6 @@ import {
   setUserBanStatus,
   updateStoreConfig,
   upsertTelegramUser,
-  getStatsSummary,
 } from '../lib/storeService.js';
 
 function sessionKey(tgId) {
@@ -47,7 +52,6 @@ async function notifyAllOwners(payload) {
   try {
     await tasks.enqueue('notifyOwners', payload);
   } catch {
-    // Fallback direct notification if task is not yet deployed in test runs
     const owners = await listOwners();
     for (const owner of owners) {
       await sendRichCard(owner.tgId, payload);
@@ -65,7 +69,9 @@ export default async function (message) {
   const botUser = await upsertTelegramUser(message.from);
   const settings = await getStoreConfig();
   const chatId = message.chat.id;
-  const text = String(message.text || '').trim();
+  const rawText = String(message.text || '');
+  const text = rawText.trim();
+  const entities = Array.isArray(message.entities) ? message.entities : [];
 
   if (botUser.isBanned && !botUser.isOwner) {
     await sendRichCard(chatId, buildBanView(botUser, settings));
@@ -75,27 +81,37 @@ export default async function (message) {
   const [commandRaw, ...args] = text.split(/\s+/);
   const command = (commandRaw || '').split('@')[0].toLowerCase();
 
+  const eSuccess = renderSlotEmoji('success', settings);
+  const eCoin = renderSlotEmoji('coin', settings);
+  const eOrder = renderSlotEmoji('order', settings);
+  const eOwner = renderSlotEmoji('owner', settings);
+  const eSparkle = renderSlotEmoji('sparkle', settings);
+  const eAlert = renderSlotEmoji('alert', settings);
+
   // First-time atomic Owner claim
   if (command === '/claimowner') {
     const res = await claimInitialOwner(message.from);
     if (!res.ok) {
       await sendRichCard(chatId, {
-        markdown: '### ⚠️ Owner သတ်မှတ်ပြီးသား ဖြစ်ပါသည်\n\nဤ Bot တွင် Owner အကောင့် ချိတ်ဆက်ပြီးသား ရှိနေပါသည်။',
-        html: '<b>⚠️ Owner သတ်မှတ်ပြီးသား ဖြစ်ပါသည်</b>',
+        html: [
+          `⚠️ <b>Owner သတ်မှတ်ပြီးသား ဖြစ်ပါသည်</b>`,
+          '',
+          quoteBlock('ဤ Bot တွင် Owner အကောင့် ချိတ်ဆက်ပြီးသား ရှိနေပါသည်။'),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '🏠 ပင်မစာမျက်နှာ', callback_data: 'menu:home' }]],
       });
       return;
     }
 
     await sendRichCard(chatId, {
-      markdown: [
-        '# 👑 Owner အဖြစ် အောင်မြင်စွာ ချိတ်ဆက်ပြီးပါပြီ',
+      html: [
+        `${eOwner} <b>Owner အဖြစ် အောင်မြင်စွာ ချိတ်ဆက်ပြီးပါပြီ</b>`,
         '',
-        `သင့် Telegram ID (**${res.user.tgId}**) ကို Store Owner အဖြစ် မှတ်တမ်းတင်ပြီးပါပြီ။`,
-        '',
-        '> `/admin` ရိုက်၍ Owner Panel ကို ဖွင့်နိုင်ပါသည်။',
+        quoteBlock([
+          `🆔 <b>Telegram ID:</b> <code>${res.user.tgId}</code>`,
+          `${eSparkle} <code>/admin</code> သို့မဟုတ် <code>/emojis</code> ရိုက်၍ Owner Panel နှင့် Premium Emoji စီမံနိုင်ပါပြီ။`,
+        ]),
       ].join('\n'),
-      html: `<b>👑 Owner ချိတ်ဆက်ပြီးပါပြီ</b>\nID: <code>${res.user.tgId}</code>`,
       inlineKeyboard: [
         [{ text: '👑 Owner Control Panel ဖွင့်မည်', callback_data: 'admin:panel' }],
         [{ text: '🏠 ပင်မစာမျက်နှာ', callback_data: 'menu:home' }],
@@ -104,9 +120,96 @@ export default async function (message) {
     return;
   }
 
-  // Handle interactive prompt sessions (order target or topup transaction ref)
+  // Handle interactive prompt sessions
   if (!text.startsWith('/') && text.length > 0) {
     const session = await kv.get(sessionKey(botUser.tgId));
+
+    // Owner-only: await Telegram Premium Emoji input for a specific slot
+    if (session && session.step === 'await_owner_emoji') {
+      await kv.delete(sessionKey(botUser.tgId));
+      if (!botUser.isOwner) {
+        await sendRichCard(chatId, {
+          html: `${eAlert} <b>Owner သာ ပြင်ဆင်ခွင့်ရှိပါသည်။</b>`,
+        });
+        return;
+      }
+
+      const slotMeta = EMOJI_SLOT_MAP[session.slot];
+      const parsed = parseTgEmojiInput(
+        rawText,
+        entities,
+        slotMeta?.defaultEmoji || '✨'
+      );
+      if (!parsed || !slotMeta) {
+        await sendRichCard(chatId, {
+          html: [
+            `⚠️ <b>Premium Emoji မတွေ့ပါ</b>`,
+            '',
+            quoteBlock([
+              `Telegram Emoji Keyboard မှ <b>Premium Emoji</b> တစ်ခုကို တိုက်ရိုက်ပေးပို့ပါ (သို့) <code>emoji_id</code> ဂဏန်းထည့်ပါ။`,
+            ]),
+          ].join('\n'),
+          inlineKeyboard: [[{ text: '⬅️ Emoji Panel သို့', callback_data: 'admin:emojis' }]],
+        });
+        return;
+      }
+
+      const nextCustomEmojis = {
+        ...(settings.customEmojis || {}),
+        [slotMeta.slot]: parsed,
+      };
+      const nextSettings = await updateStoreConfig({ customEmojis: nextCustomEmojis });
+      await sendRichCard(chatId, {
+        html: [
+          `${eSuccess} <b>Premium Emoji သိမ်းဆည်းပြီးပါပြီ</b>`,
+          '',
+          quoteBlock([
+            `🏷️ <b>Slot:</b> <code>${slotMeta.slot}</code> (${escapeHtml(slotMeta.label)})`,
+            `✨ <b>Preview:</b> <tg-emoji emoji-id="${parsed.id}">${escapeHtml(parsed.fallback)}</tg-emoji>`,
+            `🆔 <b>Emoji ID:</b> <code>${parsed.id}</code>`,
+          ]),
+        ].join('\n'),
+        inlineKeyboard: [
+          [{ text: '✨ Emoji စာရင်းသို့ ပြန်မည်', callback_data: 'admin:emojis' }],
+          [{ text: '🏠 Buyer Preview ကြည့်မည်', callback_data: 'menu:home' }],
+        ],
+      });
+      void nextSettings;
+      return;
+    }
+
+    // Owner-only: await Welcome Quote text (with optional Telegram Premium Emojis)
+    if (session && session.step === 'await_owner_quote') {
+      await kv.delete(sessionKey(botUser.tgId));
+      if (!botUser.isOwner) {
+        await sendRichCard(chatId, {
+          html: `${eAlert} <b>Owner သာ ပြင်ဆင်ခွင့်ရှိပါသည်။</b>`,
+        });
+        return;
+      }
+
+      const quoteHtml = renderTelegramEntitiesToHtml(rawText, entities, 0).trim();
+      const isReset = text.toLowerCase() === 'reset' || text.toLowerCase() === 'default';
+      const nextSettings = await updateStoreConfig({
+        welcomeQuoteHtml: isReset ? '' : quoteHtml,
+      });
+
+      await sendRichCard(chatId, {
+        html: [
+          `${eSuccess} <b>Welcome Quote အပ်ဒိတ်လုပ်ပြီးပါပြီ</b>`,
+          '',
+          quoteBlock(
+            nextSettings.welcomeQuoteHtml || '<i>(Default Quote သို့ ပြန်ပြောင်းပြီးပါပြီ)</i>'
+          ),
+        ].join('\n'),
+        inlineKeyboard: [
+          [{ text: '✨ Emoji & Quote Panel', callback_data: 'admin:emojis' }],
+          [{ text: '🏠 Buyer Preview ကြည့်မည်', callback_data: 'menu:home' }],
+        ],
+      });
+      return;
+    }
+
     if (session && session.step === 'await_order_target') {
       await kv.delete(sessionKey(botUser.tgId));
       const orderRes = await placeCoinOrder({
@@ -117,11 +220,15 @@ export default async function (message) {
 
       if (!orderRes.ok) {
         await sendRichCard(chatId, {
-          markdown:
-            orderRes.error === 'INSUFFICIENT_COINS'
-              ? `### ⚠️ Coin မလုံလောက်ပါ\n\nလိုအပ်ချက်: **${orderRes.required} Coins** · လက်ကျန်: **${orderRes.balance} Coins**`
-              : '### ⚠️ အော်ဒါတင်ရာတွင် အခက်အခဲရှိနေပါသည်\n\nထပ်မံကြိုးစားကြည့်ပါ။',
-          html: '<b>⚠️ အော်ဒါတင်မရပါ</b>',
+          html: [
+            `⚠️ <b>အော်ဒါတင်ရာတွင် အခက်အခဲရှိနေပါသည်</b>`,
+            '',
+            quoteBlock(
+              orderRes.error === 'INSUFFICIENT_COINS'
+                ? `${eCoin} <b>Coin မလုံလောက်ပါ</b>\nလိုအပ်ချက်: <code>${orderRes.required} Coins</code> · လက်ကျန်: <code>${orderRes.balance} Coins</code>`
+                : 'ထပ်မံကြိုးစားကြည့်ပါ။'
+            ),
+          ].join('\n'),
           inlineKeyboard: [
             [{ text: '🪙 Coin ဖြည့်မည်', callback_data: 'menu:topup' }],
             [{ text: '🏠 ပင်မစာမျက်နှာ', callback_data: 'menu:home' }],
@@ -130,26 +237,20 @@ export default async function (message) {
         return;
       }
 
-      const receiptTable = buildMarkdownTable(
-        ['Order Details', 'Value'],
-        [
-          ['Order #', orderRes.order.orderNumber],
-          ['Product', orderRes.product.name],
-          ['Target', orderRes.order.targetInfo],
-          ['Paid', `${orderRes.order.amountCoins} Coins`],
-          ['Remaining Balance', `${orderRes.user.balanceCoins} Coins`],
-        ]
-      );
-
       await sendRichCard(chatId, {
-        markdown: [
-          '# ✅ အော်ဒါတင်ခြင်း အောင်မြင်ပါသည်',
+        html: [
+          `${eSuccess} <b>အော်ဒါတင်ခြင်း အောင်မြင်ပါသည်</b>`,
           '',
-          receiptTable,
+          quoteBlock([
+            `🧾 <b>Order #:</b> <code>${escapeHtml(orderRes.order.orderNumber)}</code>`,
+            `${eOrder} <b>ပစ္စည်း:</b> ${escapeHtml(orderRes.product.name)}`,
+            `🎯 <b>Target:</b> <code>${escapeHtml(orderRes.order.targetInfo)}</code>`,
+            `${eCoin} <b>ပေးချေငွေ:</b> <code>${orderRes.order.amountCoins} Coins</code>`,
+            `💼 <b>ကျန်ရှိ Coin:</b> <code>${orderRes.user.balanceCoins} Coins</code>`,
+          ]),
           '',
-          '> Admin မှ စစ်ဆေးပြီး အမြန်ဆုံး ပေးပို့ပေးပါမည်။',
+          quoteBlock(`${eSparkle} <i>Admin မှ စစ်ဆေးပြီး အမြန်ဆုံး ပေးပို့ပေးပါမည်။</i>`),
         ].join('\n'),
-        html: `<b>✅ အော်ဒါ #${escapeHtml(orderRes.order.orderNumber)}</b>\n${escapeHtml(orderRes.product.name)} (${orderRes.order.amountCoins} Coins)`,
         inlineKeyboard: [
           [{ text: '📦 မှာယူမှု မှတ်တမ်း', callback_data: 'menu:orders' }],
           [{ text: '🏠 ပင်မစာမျက်နှာ', callback_data: 'menu:home' }],
@@ -157,21 +258,17 @@ export default async function (message) {
       });
 
       await notifyAllOwners({
-        markdown: [
-          `# 🛒 အော်ဒါအသစ် (${orderRes.order.orderNumber})`,
+        html: [
+          `${eOrder} <b>အော်ဒါအသစ် (${escapeHtml(orderRes.order.orderNumber)})</b>`,
           '',
-          buildMarkdownTable(
-            ['Field', 'Info'],
-            [
-              ['Buyer', `${botUser.fullName} (@${botUser.username || botUser.tgId})`],
-              ['Buyer ID', String(botUser.tgId)],
-              ['Product', orderRes.product.name],
-              ['Target', orderRes.order.targetInfo],
-              ['Coins', `${orderRes.order.amountCoins} 🪙 ($${orderRes.order.amountUsd})`],
-            ]
-          ),
+          quoteBlock([
+            `👤 <b>Buyer:</b> ${escapeHtml(botUser.fullName)} (<code>@${escapeHtml(botUser.username || botUser.tgId)}</code>)`,
+            `🆔 <b>Buyer ID:</b> <code>${botUser.tgId}</code>`,
+            `💎 <b>ပစ္စည်း:</b> ${escapeHtml(orderRes.product.name)}`,
+            `🎯 <b>Target:</b> <code>${escapeHtml(orderRes.order.targetInfo)}</code>`,
+            `${eCoin} <b>တန်ဖိုး:</b> <code>${orderRes.order.amountCoins} Coins</code> ($${orderRes.order.amountUsd})`,
+          ]),
         ].join('\n'),
-        html: `<b>🛒 New Order #${escapeHtml(orderRes.order.orderNumber)}</b>\nUser: ${escapeHtml(botUser.fullName)} (${botUser.tgId})\nItem: ${escapeHtml(orderRes.product.name)}`,
         inlineKeyboard: [
           [
             { text: '✅ Complete Order', callback_data: `complete_order:${orderRes.order.id}` },
@@ -193,55 +290,48 @@ export default async function (message) {
 
       if (!topupRes.ok) {
         await sendRichCard(chatId, {
-          markdown: '### ⚠️ Top-up တင်ရာတွင် အခက်အခဲရှိနေပါသည်',
-          html: '<b>⚠️ Top-up တင်မရပါ</b>',
+          html: [
+            `⚠️ <b>Top-up တင်မရပါ</b>`,
+            '',
+            quoteBlock('ကျေးဇူးပြု၍ Coin Top-up မီနူးမှ ပြန်လည်ကြိုးစားပါ။'),
+          ].join('\n'),
           inlineKeyboard: [[{ text: '🪙 ပြန်ကြိုးစားမည်', callback_data: 'menu:topup' }]],
         });
         return;
       }
 
       const reqRow = topupRes.request;
-      const summaryTable = buildMarkdownTable(
-        ['Top-up Info', 'Value'],
-        [
-          ['Request #', reqRow.requestNumber],
-          ['Package', `${reqRow.coins} Coins`],
-          ['Amount', formatMmk(reqRow.priceKyat)],
-          ['Provider', reqRow.provider],
-          ['Transaction Ref', reqRow.transactionRef],
-          ['Status', '⏳ Pending Approval'],
-        ]
-      );
-
       await sendRichCard(chatId, {
-        markdown: [
-          '# 🪙 Coin ဖြည့်သွင်းမှု တောင်းဆိုပြီးပါပြီ',
+        html: [
+          `${eCoin} <b>Coin ဖြည့်သွင်းမှု တောင်းဆိုပြီးပါပြီ</b>`,
           '',
-          summaryTable,
+          quoteBlock([
+            `🧾 <b>Request #:</b> <code>${escapeHtml(reqRow.requestNumber)}</code>`,
+            `${eCoin} <b>Package:</b> <code>+${reqRow.coins} Coins</code>`,
+            `💵 <b>Amount:</b> <b>${formatMmk(reqRow.priceKyat)}</b>`,
+            `💳 <b>Provider:</b> ${escapeHtml(reqRow.provider)}`,
+            `🔢 <b>Tx Ref:</b> <code>${escapeHtml(reqRow.transactionRef)}</code>`,
+            `⏳ <b>Status:</b> Pending Approval`,
+          ]),
           '',
-          '> Owner စစ်ဆေးအတည်ပြုပြီးသည်နှင့် Coin ချက်ချင်း ဝင်ရောက်ပါမည်။',
+          quoteBlock(`${eSparkle} <i>Owner စစ်ဆေးအတည်ပြုပြီးသည်နှင့် Coin ချက်ချင်း ဝင်ရောက်ပါမည်။</i>`),
         ].join('\n'),
-        html: `<b>🪙 Top-up #${escapeHtml(reqRow.requestNumber)}</b>\n+${reqRow.coins} Coins (${formatMmk(reqRow.priceKyat)})`,
         inlineKeyboard: [[{ text: '🏠 ပင်မစာမျက်နှာ', callback_data: 'menu:home' }]],
       });
 
       await notifyAllOwners({
-        markdown: [
-          `# 💳 Coin Top-up အသစ် (${reqRow.requestNumber})`,
+        html: [
+          `💳 <b>Coin Top-up အသစ် (${escapeHtml(reqRow.requestNumber)})</b>`,
           '',
-          buildMarkdownTable(
-            ['Field', 'Detail'],
-            [
-              ['Buyer', `${botUser.fullName} (@${botUser.username || botUser.tgId})`],
-              ['Telegram ID', String(botUser.tgId)],
-              ['Coins', `+${reqRow.coins} 🪙`],
-              ['Amount', formatMmk(reqRow.priceKyat)],
-              ['Pay Method', reqRow.provider],
-              ['Tx Ref', reqRow.transactionRef],
-            ]
-          ),
+          quoteBlock([
+            `👤 <b>Buyer:</b> ${escapeHtml(botUser.fullName)} (<code>@${escapeHtml(botUser.username || botUser.tgId)}</code>)`,
+            `🆔 <b>Telegram ID:</b> <code>${botUser.tgId}</code>`,
+            `${eCoin} <b>Coins:</b> <code>+${reqRow.coins} Coins</code>`,
+            `💵 <b>Amount:</b> <b>${formatMmk(reqRow.priceKyat)}</b>`,
+            `💳 <b>Pay Method:</b> ${escapeHtml(reqRow.provider)}`,
+            `🔢 <b>Tx Ref:</b> <code>${escapeHtml(reqRow.transactionRef)}</code>`,
+          ]),
         ].join('\n'),
-        html: `<b>💳 Top-up #${escapeHtml(reqRow.requestNumber)}</b>\n+${reqRow.coins} Coins | ${escapeHtml(reqRow.provider)} Ref: <code>${escapeHtml(reqRow.transactionRef)}</code>`,
         inlineKeyboard: [
           [
             { text: '✅ Approve & Add Coins', callback_data: `approve_topup:${reqRow.id}` },
@@ -266,7 +356,7 @@ export default async function (message) {
     }
     if (deepParam === 'topup') {
       const [pkgs, accs] = await Promise.all([listCoinPackages(), listActivePaymentAccounts()]);
-      await sendRichCard(chatId, buildTopupMenuView(pkgs, accs, botUser));
+      await sendRichCard(chatId, buildTopupMenuView(pkgs, accs, botUser, settings));
       return;
     }
     const prods = await listActiveProducts('all');
@@ -282,13 +372,13 @@ export default async function (message) {
 
   if (command === '/topup' || command === '/coins') {
     const [pkgs, accs] = await Promise.all([listCoinPackages(), listActivePaymentAccounts()]);
-    await sendRichCard(chatId, buildTopupMenuView(pkgs, accs, botUser));
+    await sendRichCard(chatId, buildTopupMenuView(pkgs, accs, botUser, settings));
     return;
   }
 
   if (command === '/orders') {
     const userOrders = await listOrdersForUser(botUser.tgId, 15);
-    await sendRichCard(chatId, buildOrdersView(userOrders, false));
+    await sendRichCard(chatId, buildOrdersView(userOrders, false, settings));
     return;
   }
 
@@ -297,7 +387,35 @@ export default async function (message) {
     return;
   }
 
-  // Owner commands
+  // Owner-only commands
+  const ownerOnlyCommands = new Set([
+    '/admin',
+    '/owner',
+    '/addcoin',
+    '/ban',
+    '/unban',
+    '/setapp',
+    '/setchannel',
+    '/setgroup',
+    '/broadcast',
+    '/emojis',
+    '/setemoji',
+    '/clearmoji',
+    '/setquote',
+  ]);
+
+  if (ownerOnlyCommands.has(command) && !botUser.isOwner) {
+    await sendRichCard(chatId, {
+      html: [
+        `${eAlert} <b>Owner ခွင့်ပြုချက် လိုအပ်ပါသည်</b>`,
+        '',
+        quoteBlock('ဤ command နှင့် Telegram Premium Emoji စနစ်ကို Store Owner သာ အသုံးပြုခွင့်ရှိပါသည်။'),
+      ].join('\n'),
+      inlineKeyboard: [[{ text: '🏠 ပင်မစာမျက်နှာ', callback_data: 'menu:home' }]],
+    });
+    return;
+  }
+
   if (botUser.isOwner) {
     if (command === '/admin' || command === '/owner') {
       const [stats, pendingTopups, allRecent] = await Promise.all([
@@ -310,13 +428,133 @@ export default async function (message) {
       return;
     }
 
+    if (command === '/emojis') {
+      await sendRichCard(chatId, buildAdminEmojiPanelView(settings));
+      return;
+    }
+
+    if (command === '/setemoji') {
+      const slot = String(args[0] || '').trim().toLowerCase();
+      const slotMeta = EMOJI_SLOT_MAP[slot];
+      if (!slotMeta) {
+        await sendRichCard(chatId, {
+          html: [
+            `✨ <b>/setemoji အသုံးပြုနည်း (Owner Only)</b>`,
+            '',
+            quoteBlock([
+              `• <code>/setemoji &lt;slot&gt; &lt;emoji_or_id&gt;</code>`,
+              `• <b>Slots:</b> <code>${Object.keys(EMOJI_SLOT_MAP).join(', ')}</code>`,
+              `• <i>သို့မဟုတ် <code>/emojis</code> နှိပ်ပြီး ခလုတ်ဖြင့် Emoji တိုက်ရိုက်ပို့နိုင်ပါသည်။</i>`,
+            ]),
+          ].join('\n'),
+          inlineKeyboard: [[{ text: '✨ Emoji Panel ဖွင့်မည်', callback_data: 'admin:emojis' }]],
+        });
+        return;
+      }
+
+      const cmdMatch = rawText.match(/^\/setemoji(?:@\w+)?\s+\S+\s+/i);
+      const argSliceStart = cmdMatch ? cmdMatch[0].length : 0;
+      const slicedEntities = entities.filter((ent) => ent.offset >= argSliceStart).map((ent) => ({
+        ...ent,
+        offset: ent.offset - argSliceStart,
+      }));
+      const parsed = parseTgEmojiInput(
+        argSliceStart ? rawText.slice(argSliceStart) : '',
+        slicedEntities,
+        slotMeta.defaultEmoji
+      );
+
+      if (!parsed) {
+        await sendRichCard(chatId, {
+          html: [
+            `⚠️ <b>Premium Emoji မတွေ့ပါ</b>`,
+            '',
+            quoteBlock(`ဥပမာ: <code>/setemoji ${slot} </code> နောက်တွင် Telegram Premium Emoji တိုက်ရိုက်ထည့်ပါ (သို့) Emoji ID ထည့်ပါ။`),
+          ].join('\n'),
+          inlineKeyboard: [[{ text: '✨ Emoji Panel', callback_data: 'admin:emojis' }]],
+        });
+        return;
+      }
+
+      await updateStoreConfig({
+        customEmojis: { ...(settings.customEmojis || {}), [slot]: parsed },
+      });
+      await sendRichCard(chatId, {
+        html: [
+          `${eSuccess} <b>${escapeHtml(slotMeta.label)} Emoji ပြောင်းပြီးပါပြီ</b>`,
+          '',
+          quoteBlock([
+            `🏷️ <b>Slot:</b> <code>${slot}</code>`,
+            `✨ <b>Preview:</b> <tg-emoji emoji-id="${parsed.id}">${escapeHtml(parsed.fallback)}</tg-emoji>`,
+          ]),
+        ].join('\n'),
+        inlineKeyboard: [[{ text: '✨ Emoji Panel', callback_data: 'admin:emojis' }]],
+      });
+      return;
+    }
+
+    if (command === '/clearmoji') {
+      const target = String(args[0] || 'all').trim().toLowerCase();
+      if (target === 'all') {
+        await updateStoreConfig({ customEmojis: {}, welcomeQuoteHtml: '' });
+      } else if (EMOJI_SLOT_MAP[target]) {
+        const copy = { ...(settings.customEmojis || {}) };
+        delete copy[target];
+        await updateStoreConfig({ customEmojis: copy });
+      }
+      const nextSettings = await getStoreConfig();
+      await sendRichCard(chatId, buildAdminEmojiPanelView(nextSettings));
+      return;
+    }
+
+    if (command === '/setquote') {
+      const cmdMatch = rawText.match(/^\/setquote(?:@\w+)?\s*/i);
+      const bodyOffset = cmdMatch ? cmdMatch[0].length : '/setquote'.length;
+      const bodyText = rawText.slice(bodyOffset).trim();
+      if (!bodyText) {
+        await kv.set(sessionKey(botUser.tgId), { step: 'await_owner_quote' }, { ttl: 900 });
+        await sendRichCard(chatId, {
+          html: [
+            `📝 <b>Welcome Quote ပြင်ဆင်ရန် (Owner Only)</b>`,
+            '',
+            quoteBlock(
+              'Welcome စာမျက်နှာတွင် ပြသလိုသော Quote စာသား (Telegram Premium Emoji များပါ ထည့်နိုင်သည်) ကို စာရိုက်ပေးပို့ပါ။ Default ပြန်ထားလိုပါက <code>reset</code> ဟု ပို့ပါ။'
+            ),
+          ].join('\n'),
+          inlineKeyboard: [[{ text: '❌ ပယ်ဖျက်မည်', callback_data: 'admin:emojis' }]],
+        });
+        return;
+      }
+
+      const isReset = bodyText.toLowerCase() === 'reset' || bodyText.toLowerCase() === 'default';
+      const quoteHtml = isReset
+        ? ''
+        : renderTelegramEntitiesToHtml(rawText, entities, bodyOffset).trim();
+      const nextSettings = await updateStoreConfig({ welcomeQuoteHtml: quoteHtml });
+      await sendRichCard(chatId, {
+        html: [
+          `${eSuccess} <b>Welcome Quote အပ်ဒိတ်လုပ်ပြီးပါပြီ</b>`,
+          '',
+          quoteBlock(
+            nextSettings.welcomeQuoteHtml || '<i>(Default Quote သို့ ပြန်ပြောင်းပြီးပါပြီ)</i>'
+          ),
+        ].join('\n'),
+        inlineKeyboard: [
+          [{ text: '🏠 Buyer Preview ကြည့်မည်', callback_data: 'menu:home' }],
+          [{ text: '✨ Emoji Panel', callback_data: 'admin:emojis' }],
+        ],
+      });
+      return;
+    }
+
     if (command === '/addcoin') {
       const targetId = parseAdminNumberArg(args[0]);
       const delta = parseAdminNumberArg(args[1]);
       if (!targetId || !delta) {
         await sendRichCard(chatId, {
-          markdown: '> အသုံးပြုပုံ: `/addcoin <telegram_id> <amount>` (ဥပမာ `/addcoin 123456789 500` သို့မဟုတ် `-100`)',
-          html: 'Usage: <code>/addcoin &lt;telegram_id&gt; &lt;amount&gt;</code>',
+          html: quoteBlock(
+            'အသုံးပြုပုံ: <code>/addcoin &lt;telegram_id&gt; &lt;amount&gt;</code> (ဥပမာ <code>/addcoin 123456789 500</code> သို့မဟုတ် <code>-100</code>)'
+          ),
           inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
         });
         return;
@@ -325,8 +563,11 @@ export default async function (message) {
       const res = await adjustUserCoinsByOwner(targetId, delta);
       if (!res.ok) {
         await sendRichCard(chatId, {
-          markdown: '### ⚠️ User မတွေ့ပါ\n\nTarget user သည် Bot ကို `/start` နှိပ်ထားပြီး ဖြစ်ရပါမည်။',
-          html: '<b>⚠️ User မတွေ့ပါ</b>',
+          html: [
+            `⚠️ <b>User မတွေ့ပါ</b>`,
+            '',
+            quoteBlock('Target user သည် Bot ကို <code>/start</code> နှိပ်ထားပြီး ဖြစ်ရပါမည်။'),
+          ].join('\n'),
           inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
         });
         return;
@@ -334,35 +575,30 @@ export default async function (message) {
 
       const stats = await getStatsSummary();
       await sendRichCard(chatId, {
-        markdown: [
-          `# ✅ Coin ပြင်ဆင်ပြီးပါပြီ (${res.order.orderNumber})`,
+        html: [
+          `${eSuccess} <b>Coin ပြင်ဆင်ပြီးပါပြီ (${escapeHtml(res.order.orderNumber)})</b>`,
           '',
-          buildMarkdownTable(
-            ['Field', 'Value'],
-            [
-              ['User', `${res.user.fullName} (${res.user.tgId})`],
-              ['Change', `${delta > 0 ? `+${delta}` : delta} Coins`],
-              ['New Balance', `${res.user.balanceCoins} Coins`],
-              ['Store Revenue', `$${stats.totalRevenueUsd.toFixed(2)}`],
-              ['Total Orders', `${stats.totalOrders}`],
-            ]
-          ),
+          quoteBlock([
+            `👤 <b>User:</b> ${escapeHtml(res.user.fullName)} (<code>${res.user.tgId}</code>)`,
+            `${eCoin} <b>Change:</b> <code>${delta > 0 ? `+${delta}` : delta} Coins</code>`,
+            `💼 <b>New Balance:</b> <code>${res.user.balanceCoins} Coins</code>`,
+            `💵 <b>Store Revenue:</b> <code>$${stats.totalRevenueUsd.toFixed(2)}</code> · 📦 <b>Orders:</b> <code>${stats.totalOrders}</code>`,
+          ]),
         ].join('\n'),
-        html: `<b>✅ ${res.order.orderNumber}</b>: ${delta > 0 ? '+' : ''}${delta} Coins → ${res.user.tgId}`,
         inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
       });
 
       await sendRichCard(res.user.tgId, {
-        markdown: [
-          `# 🪙 Coin လက်ကျန် အပ်ဒိတ် (${res.order.orderNumber})`,
+        html: [
+          `${eCoin} <b>Coin လက်ကျန် အပ်ဒိတ် (${escapeHtml(res.order.orderNumber)})</b>`,
           '',
-          delta > 0
-            ? `Owner မှ သင့်အကောင့်သို့ **+${delta} Coins** ထည့်သွင်းပေးပြီးပါပြီ။`
-            : `Owner မှ သင့်အကောင့်မှ **${Math.abs(delta)} Coins** နှုတ်ယူပြင်ဆင်ထားပါသည်။`,
-          '',
-          `💼 လက်ရှိ Coin လက်ကျန်: **${res.user.balanceCoins} Coins**`,
+          quoteBlock([
+            delta > 0
+              ? `Owner မှ သင့်အကောင့်သို့ <b>+${delta} Coins</b> ထည့်သွင်းပေးပြီးပါပြီ။`
+              : `Owner မှ သင့်အကောင့်မှ <b>${Math.abs(delta)} Coins</b> နှုတ်ယူပြင်ဆင်ထားပါသည်။`,
+            `💼 <b>လက်ရှိ Coin လက်ကျန်:</b> <code>${res.user.balanceCoins} Coins</code>`,
+          ]),
         ].join('\n'),
-        html: `<b>🪙 Coin Balance Updated</b>: ${res.user.balanceCoins} Coins`,
         inlineKeyboard: [[{ text: '📦 မှတ်တမ်းကြည့်မည်', callback_data: 'menu:orders' }]],
       });
       return;
@@ -372,8 +608,7 @@ export default async function (message) {
       const targetId = parseAdminNumberArg(args[0]);
       if (!targetId) {
         await sendRichCard(chatId, {
-          markdown: '> အသုံးပြုပုံ: `/ban <telegram_id> [reason]`',
-          html: 'Usage: <code>/ban &lt;telegram_id&gt; [reason]</code>',
+          html: quoteBlock('အသုံးပြုပုံ: <code>/ban &lt;telegram_id&gt; [reason]</code>'),
           inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
         });
         return;
@@ -381,8 +616,14 @@ export default async function (message) {
       const reason = args.slice(1).join(' ').trim() || 'Admin မှ ပိတ်ထားပါသည်။';
       const updated = await setUserBanStatus(targetId, true, reason);
       await sendRichCard(chatId, {
-        markdown: `# 🚫 User Ban ပြီးပါပြီ\n\n- **Telegram ID:** \`${updated.tgId}\`\n- **အကြောင်းပြချက်:** ${reason}`,
-        html: `<b>🚫 Banned:</b> <code>${updated.tgId}</code>`,
+        html: [
+          `${eAlert} <b>User Ban ပြီးပါပြီ</b>`,
+          '',
+          quoteBlock([
+            `🆔 <b>Telegram ID:</b> <code>${updated.tgId}</code>`,
+            `📝 <b>အကြောင်းပြချက်:</b> ${escapeHtml(reason)}`,
+          ]),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
       });
       return;
@@ -392,16 +633,18 @@ export default async function (message) {
       const targetId = parseAdminNumberArg(args[0]);
       if (!targetId) {
         await sendRichCard(chatId, {
-          markdown: '> အသုံးပြုပုံ: `/unban <telegram_id>`',
-          html: 'Usage: <code>/unban &lt;telegram_id&gt;</code>',
+          html: quoteBlock('အသုံးပြုပုံ: <code>/unban &lt;telegram_id&gt;</code>'),
           inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
         });
         return;
       }
       const updated = await setUserBanStatus(targetId, false, '');
       await sendRichCard(chatId, {
-        markdown: `# ✅ User Unban ပြီးပါပြီ\n\nTelegram ID **${updated.tgId}** ကို ပြန်လည်ဖွင့်ပေးပြီးပါပြီ။`,
-        html: `<b>✅ Unbanned:</b> <code>${updated.tgId}</code>`,
+        html: [
+          `${eSuccess} <b>User Unban ပြီးပါပြီ</b>`,
+          '',
+          quoteBlock(`Telegram ID <code>${updated.tgId}</code> ကို ပြန်လည်ဖွင့်ပေးပြီးပါပြီ။`),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
       });
       return;
@@ -411,15 +654,19 @@ export default async function (message) {
       const appUrl = normalizeHttpsAppUrl(args[0]);
       if (!appUrl) {
         await sendRichCard(chatId, {
-          markdown: '> HTTPS URL မှန်ကန်စွာ ထည့်ပါ (ဥပမာ `/setapp https://telegramshopapp.vercel.app`)',
-          html: 'Usage: <code>/setapp https://...</code>',
+          html: quoteBlock(
+            'HTTPS URL မှန်ကန်စွာ ထည့်ပါ (ဥပမာ <code>/setapp https://telegramshopapp.vercel.app</code>)'
+          ),
         });
         return;
       }
       await updateStoreConfig({ miniAppUrl: appUrl });
       await sendRichCard(chatId, {
-        markdown: `# ✅ Mini App URL ပြောင်းပြီးပါပြီ\n\n${appUrl}`,
-        html: `<b>✅ Mini App URL Updated</b>\n${escapeHtml(appUrl)}`,
+        html: [
+          `${eSuccess} <b>Mini App URL ပြောင်းပြီးပါပြီ</b>`,
+          '',
+          quoteBlock(`<code>${escapeHtml(appUrl)}</code>`),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '🏠 Home', callback_data: 'menu:home' }]],
       });
       return;
@@ -429,8 +676,9 @@ export default async function (message) {
       const link = normalizeTelegramLink(args[0]);
       if (!link) {
         await sendRichCard(chatId, {
-          markdown: `> Telegram link မှန်ကန်စွာ ထည့်ပါ (ဥပမာ \`${command} @your_channel\`)`,
-          html: `Usage: <code>${command} @username</code>`,
+          html: quoteBlock(
+            `Telegram link မှန်ကန်စွာ ထည့်ပါ (ဥပမာ <code>${command} @your_channel</code>)`
+          ),
         });
         return;
       }
@@ -440,33 +688,47 @@ export default async function (message) {
           : { supportGroupLink: link };
       await updateStoreConfig(patch);
       await sendRichCard(chatId, {
-        markdown: `# ✅ Support Link အပ်ဒိတ်လုပ်ပြီးပါပြီ\n\n${link}`,
-        html: `<b>✅ Updated:</b> ${escapeHtml(link)}`,
+        html: [
+          `${eSuccess} <b>Support Link အပ်ဒိတ်လုပ်ပြီးပါပြီ</b>`,
+          '',
+          quoteBlock(escapeHtml(link)),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '💬 Support ကြည့်မည်', callback_data: 'menu:support' }]],
       });
       return;
     }
 
     if (command === '/broadcast') {
-      const body = text.slice('/broadcast'.length).trim();
-      if (!body) {
+      const cmdMatch = rawText.match(/^\/broadcast(?:@\w+)?\s*/i);
+      const bodyOffset = cmdMatch ? cmdMatch[0].length : '/broadcast'.length;
+      const bodyText = rawText.slice(bodyOffset).trim();
+      if (!bodyText) {
         await sendRichCard(chatId, {
-          markdown: '> အသုံးပြုပုံ: `/broadcast သတင်းစကား...`',
-          html: 'Usage: <code>/broadcast message</code>',
+          html: quoteBlock(
+            'အသုံးပြုပုံ: <code>/broadcast သတင်းစကား...</code> (Telegram Premium Emoji များပါ ထည့်ပို့နိုင်သည်)'
+          ),
         });
         return;
       }
+      const richBroadcastHtml = renderTelegramEntitiesToHtml(rawText, entities, bodyOffset).trim();
       try {
-        await tasks.enqueue('broadcastMessage', { markdown: body, storeName: settings.storeName });
+        await tasks.enqueue('broadcastMessage', {
+          html: richBroadcastHtml,
+          markdown: bodyText,
+          storeName: settings.storeName,
+          customEmojis: settings.customEmojis || {},
+        });
         await sendRichCard(chatId, {
-          markdown: '# 📣 Broadcast စတင်ပေးပို့နေပါပြီ\n\nUser များအားလုံးထံ Background Task ဖြင့် ပေးပို့ပေးပါမည်။',
-          html: '<b>📣 Broadcast queued!</b>',
+          html: [
+            `📣 <b>Broadcast စတင်ပေးပို့နေပါပြီ</b>`,
+            '',
+            quoteBlock(richBroadcastHtml),
+          ].join('\n'),
           inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
         });
       } catch {
         await sendRichCard(chatId, {
-          markdown: '> Broadcast task ကို `npx tgcloud push` လုပ်ပြီးမှ အသုံးပြုနိုင်ပါမည်။',
-          html: 'Deploy tasks first with <code>npx tgcloud push</code>.',
+          html: quoteBlock('Broadcast task ကို <code>npx tgcloud push</code> လုပ်ပြီးမှ အသုံးပြုနိုင်ပါမည်။'),
         });
       }
       return;

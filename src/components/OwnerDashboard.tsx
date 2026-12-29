@@ -9,7 +9,9 @@ import {
   Download,
   Globe,
   Image as ImageIcon,
+  KeyRound,
   Layers,
+  Lock,
   LogOut,
   Plus,
   RotateCcw,
@@ -24,6 +26,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import type { ChangePasswordResult } from '../utils/ownerAuth';
 import { WALLPAPER_PRESETS } from './AppWallpaper';
 import { ShopLogo } from './ShopLogo';
 import { getTranslations } from '../utils/i18n';
@@ -84,6 +87,11 @@ interface OwnerDashboardProps {
   onAddProduct: (product: Omit<ProductItem, 'id'>) => void;
   onDeleteProduct: (id: string) => void;
   onUpdateUserProfile: (updated: Partial<UserProfile>) => void;
+  onChangeOwnerPassword?: (params: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => ChangePasswordResult;
   onExportBackup: () => string;
   onImportBackup: (rawJson: string) => boolean;
   onOpenGlassTuner?: () => void;
@@ -128,6 +136,7 @@ export function OwnerDashboard({
   onAddProduct,
   onDeleteProduct,
   onUpdateUserProfile,
+  onChangeOwnerPassword,
   onExportBackup,
   onImportBackup,
   onOpenGlassTuner,
@@ -147,6 +156,10 @@ export function OwnerDashboard({
   const [banReasonInput, setBanReasonInput] = useState('');
   const [copiedBotUrl, setCopiedBotUrl] = useState(false);
   const [dbFeedback, setDbFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [currentPwInput, setCurrentPwInput] = useState('');
+  const [newPwInput, setNewPwInput] = useState('');
+  const [confirmPwInput, setConfirmPwInput] = useState('');
+  const [pwFeedback, setPwFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Effective stats bar items, store categories, payment accounts & coin packages
   const statsItems = getEffectiveOwnerStats(userProfile.ownerStatsItems);
@@ -625,6 +638,51 @@ export function OwnerDashboard({
     };
     reader.readAsText(file);
     e.target.value = '';
+  };
+
+  const handleChangeOwnerPassword = () => {
+    if (!onChangeOwnerPassword) return;
+    const res = onChangeOwnerPassword({
+      currentPassword: currentPwInput,
+      newPassword: newPwInput,
+      confirmPassword: confirmPwInput,
+    });
+    if (res.ok) {
+      setCurrentPwInput('');
+      setNewPwInput('');
+      setConfirmPwInput('');
+      setPwFeedback({
+        ok: true,
+        msg:
+          lang === 'en'
+            ? 'Owner Password updated successfully.'
+            : 'Owner Password အသစ် ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ။',
+      });
+    } else if (res.error === 'WRONG_CURRENT') {
+      setPwFeedback({
+        ok: false,
+        msg:
+          lang === 'en'
+            ? 'Current Owner Password is incorrect.'
+            : 'လက်ရှိ Owner Password မမှန်ကန်ပါ။',
+      });
+    } else if (res.error === 'TOO_SHORT') {
+      setPwFeedback({
+        ok: false,
+        msg:
+          lang === 'en'
+            ? 'New password must be 4–32 characters.'
+            : 'Password အသစ်သည် အနည်းဆုံး ၄ လုံးမှ ၃၂ လုံးအတွင်း ရှိရပါမည်။',
+      });
+    } else {
+      setPwFeedback({
+        ok: false,
+        msg:
+          lang === 'en'
+            ? 'New passwords do not match.'
+            : 'Password အသစ် ၂ ခု တူညီမှုမရှိပါ။',
+      });
+    }
   };
 
   const handleSaveSettings = (e: React.FormEvent) => {
@@ -1738,6 +1796,92 @@ export function OwnerDashboard({
                       }`}
                     >
                       ENG
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Owner Password Change Card */}
+              {onChangeOwnerPassword && (
+                <div
+                  data-testid="owner-password-card"
+                  className="space-y-3 rounded-2xl border border-amber-500/30 bg-amber-950/15 p-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                      <KeyRound className="h-4 w-4 text-amber-300" />
+                      {lang === 'en'
+                        ? 'Change Owner Password / PIN'
+                        : 'Owner Password / PIN ပြောင်းလဲရန်'}
+                    </span>
+                    <Lock className="h-3.5 w-3.5 text-amber-300/80" />
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {lang === 'en'
+                      ? 'Owner Dashboard is hidden from all users and unlocks only via 5 logo taps + this password.'
+                      : 'Owner Dashboard သည် User များဘက်တွင် လုံးဝမပေါ်ဘဲ Logo ၅ ချက်နှိပ်ပြီး ဤ Password ဖြင့်သာ ဝင်ရောက်နိုင်ပါမည်။'}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="password"
+                      maxLength={32}
+                      data-testid="owner-current-pw"
+                      value={currentPwInput}
+                      onChange={(e) => {
+                        setCurrentPwInput(e.target.value);
+                        setPwFeedback(null);
+                      }}
+                      placeholder={lang === 'en' ? 'Current Password' : 'လက်ရှိ Password'}
+                      className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      maxLength={32}
+                      data-testid="owner-new-pw"
+                      value={newPwInput}
+                      onChange={(e) => {
+                        setNewPwInput(e.target.value);
+                        setPwFeedback(null);
+                      }}
+                      placeholder={lang === 'en' ? 'New Password (4+)' : 'Password အသစ် (၄+ လုံး)'}
+                      className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      maxLength={32}
+                      data-testid="owner-confirm-pw"
+                      value={confirmPwInput}
+                      onChange={(e) => {
+                        setConfirmPwInput(e.target.value);
+                        setPwFeedback(null);
+                      }}
+                      placeholder={lang === 'en' ? 'Confirm New Password' : 'Password အသစ် ထပ်ရိုက်ပါ'}
+                      className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {pwFeedback ? (
+                      <p
+                        data-testid="owner-pw-feedback"
+                        className={`text-xs font-semibold ${
+                          pwFeedback.ok ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {pwFeedback.msg}
+                      </p>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">
+                        {lang === 'en' ? 'Default PIN before change: 7777' : 'မူလ PIN: 7777'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="owner-save-pw-btn"
+                      onClick={handleChangeOwnerPassword}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer active:scale-95"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>{lang === 'en' ? 'Update Password' : 'Password ပြောင်းမည်'}</span>
                     </button>
                   </div>
                 </div>

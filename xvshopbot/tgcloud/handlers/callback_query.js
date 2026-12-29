@@ -1,6 +1,13 @@
 import { api, kv } from 'sdk';
-import { buildMarkdownTable, escapeHtml, formatMmk } from '../lib/formatters.js';
 import {
+  EMOJI_SLOT_MAP,
+  escapeHtml,
+  formatMmk,
+  quoteBlock,
+  renderSlotEmoji,
+} from '../lib/formatters.js';
+import {
+  buildAdminEmojiPanelView,
   buildAdminPanelView,
   buildBanView,
   buildCatalogView,
@@ -29,6 +36,7 @@ import {
   listRecentOrders,
   rejectTopupById,
   setOrderStatusById,
+  updateStoreConfig,
   upsertTelegramUser,
 } from '../lib/storeService.js';
 
@@ -45,6 +53,11 @@ export default async function (callbackQuery) {
   const data = String(callbackQuery.data || '');
   const chatId = callbackQuery.message?.chat?.id || callbackQuery.from.id;
   const messageId = callbackQuery.message?.message_id;
+
+  const eCoin = renderSlotEmoji('coin', settings);
+  const eOrder = renderSlotEmoji('order', settings);
+  const eSuccess = renderSlotEmoji('success', settings);
+  const eSparkle = renderSlotEmoji('sparkle', settings);
 
   const answer = async (text = '') => {
     try {
@@ -94,8 +107,11 @@ export default async function (callbackQuery) {
     const product = await getProductBySlug(slug);
     if (!product) {
       await sendRichCard(chatId, {
-        markdown: '### ⚠️ ပစ္စည်း မတွေ့ပါ',
-        html: '<b>⚠️ Product not found</b>',
+        html: [
+          `⚠️ <b>ပစ္စည်း မတွေ့ပါ</b>`,
+          '',
+          quoteBlock('စတိုးပစ္စည်းစာရင်းမှ ပြန်လည်ရွေးချယ်ပေးပါ။'),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '🏠 Home', callback_data: 'menu:home' }]],
       });
       return;
@@ -116,7 +132,7 @@ export default async function (callbackQuery) {
     if ((botUser.balanceCoins || 0) < product.priceCoins) {
       await answer('Coin မလုံလောက်ပါ — Coin ဖြည့်သွင်းပါ');
       const [pkgs, accs] = await Promise.all([listCoinPackages(), listActivePaymentAccounts()]);
-      const view = buildTopupMenuView(pkgs, accs, botUser);
+      const view = buildTopupMenuView(pkgs, accs, botUser, settings);
       if (messageId) await editRichCard(chatId, messageId, view);
       else await sendRichCard(chatId, view);
       return;
@@ -129,16 +145,16 @@ export default async function (callbackQuery) {
     );
     await answer();
     await sendRichCard(chatId, {
-      markdown: [
-        `## ✍️ ${product.name}`,
+      html: [
+        `✍️ <b>${escapeHtml(product.name)}</b>`,
         '',
-        `ကျသင့်ငွေ: **${product.priceCoins} Coins**`,
+        quoteBlock([
+          `${eCoin} <b>ကျသင့်ငွေ:</b> <code>${product.priceCoins} Coins</code>`,
+          `လက်ခံမည့် <b>@username သို့မဟုတ် Wallet / Channel Link</b> ကို စာရိုက်ပေးပို့ပါ။`,
+        ]),
         '',
-        'လက်ခံမည့် **@username သို့မဟုတ် Wallet / Channel Link** ကို စာရိုက်ပေးပို့ပါ —',
-        '',
-        '> ပယ်ဖျက်လိုပါက `/start` နှိပ်ပါ။',
+        quoteBlock('<i>ပယ်ဖျက်လိုပါက /start နှိပ်ပါ။</i>'),
       ].join('\n'),
-      html: `<b>✍️ ${escapeHtml(product.name)}</b>\nလက်ခံမည့် @username သို့မဟုတ် Wallet ကို စာရိုက်ပေးပို့ပါ။`,
       inlineKeyboard: [[{ text: '❌ ပယ်ဖျက်မည်', callback_data: 'menu:home' }]],
     });
     return;
@@ -147,7 +163,7 @@ export default async function (callbackQuery) {
   if (data === 'menu:topup') {
     await answer();
     const [pkgs, accs] = await Promise.all([listCoinPackages(), listActivePaymentAccounts()]);
-    const view = buildTopupMenuView(pkgs, accs, botUser);
+    const view = buildTopupMenuView(pkgs, accs, botUser, settings);
     if (messageId) await editRichCard(chatId, messageId, view);
     else await sendRichCard(chatId, view);
     return;
@@ -161,7 +177,7 @@ export default async function (callbackQuery) {
       listActivePaymentAccounts(),
     ]);
     if (!pkg) return;
-    const view = buildTopupProviderView(pkg, accs);
+    const view = buildTopupProviderView(pkg, accs, settings);
     if (messageId) await editRichCard(chatId, messageId, view);
     else await sendRichCard(chatId, view);
     return;
@@ -185,14 +201,14 @@ export default async function (callbackQuery) {
     );
     await answer();
     await sendRichCard(chatId, {
-      markdown: [
-        `## 🧾 ${acc.providerName} — ${pkg.coins} Coins (${formatMmk(pkg.priceKyat)})`,
+      html: [
+        `🧾 <b>${escapeHtml(acc.providerName)} — ${pkg.coins} Coins (${formatMmk(pkg.priceKyat)})</b>`,
         '',
-        `ငွေလွှဲရန်: **${acc.accountNumber}** (${acc.accountName})`,
-        '',
-        'ငွေလွှဲပြီးပါက **Transaction ID / နောက်ဆုံးဂဏန်း ၆ လုံး** ကို စာရိုက်ပေးပို့ပါ —',
+        quoteBlock([
+          `💳 <b>ငွေလွှဲရန်:</b> <code>${escapeHtml(acc.accountNumber)}</code> (${escapeHtml(acc.accountName)})`,
+          `${eSparkle} ငွေလွှဲပြီးပါက <b>Transaction ID / နောက်ဆုံးဂဏန်း ၆ လုံး</b> ကို စာရိုက်ပေးပို့ပါ။`,
+        ]),
       ].join('\n'),
-      html: `<b>🧾 ${escapeHtml(acc.providerName)} Ref ပေးပို့ရန်</b>\n<code>${escapeHtml(acc.accountNumber)}</code> (${escapeHtml(acc.accountName)})\nTransaction ID ကို စာရိုက်ပေးပို့ပါ။`,
       inlineKeyboard: [[{ text: '❌ ပယ်ဖျက်မည်', callback_data: 'menu:topup' }]],
     });
     return;
@@ -201,7 +217,7 @@ export default async function (callbackQuery) {
   if (data === 'menu:orders') {
     await answer();
     const userOrders = await listOrdersForUser(botUser.tgId, 15);
-    const view = buildOrdersView(userOrders, false);
+    const view = buildOrdersView(userOrders, false, settings);
     if (messageId) await editRichCard(chatId, messageId, view);
     else await sendRichCard(chatId, view);
     return;
@@ -215,13 +231,14 @@ export default async function (callbackQuery) {
     return;
   }
 
-  // Owner callbacks
+  // Strictly Owner-only callbacks
   if (!botUser.isOwner) {
     await answer('Owner only');
     return;
   }
 
   if (data === 'admin:panel') {
+    await kv.delete(sessionKey(botUser.tgId));
     await answer();
     const [stats, pendingTopups, allRecent] = await Promise.all([
       getStatsSummary(),
@@ -235,10 +252,67 @@ export default async function (callbackQuery) {
     return;
   }
 
+  if (data === 'admin:emojis') {
+    await kv.delete(sessionKey(botUser.tgId));
+    await answer();
+    const view = buildAdminEmojiPanelView(settings);
+    if (messageId) await editRichCard(chatId, messageId, view);
+    else await sendRichCard(chatId, view);
+    return;
+  }
+
+  if (data.startsWith('admin:pickemoji:')) {
+    const slot = data.slice('admin:pickemoji:'.length);
+    const slotMeta = EMOJI_SLOT_MAP[slot];
+    if (!slotMeta) {
+      await answer('Unknown slot');
+      return;
+    }
+    await kv.set(sessionKey(botUser.tgId), { step: 'await_owner_emoji', slot }, { ttl: 900 });
+    await answer(`Send Premium Emoji for ${slot}`);
+    await sendRichCard(chatId, {
+      html: [
+        `${eSparkle} <b>${escapeHtml(slotMeta.label)} (<code>${slot}</code>) အတွက် Emoji ပို့ပါ</b>`,
+        '',
+        quoteBlock([
+          `Telegram Emoji Keyboard မှ <b>Premium Emoji</b> တစ်ခုကို ဤချတ်ထဲသို့ တိုက်ရိုက်ပေးပို့လိုက်ပါ။`,
+          `(သို့မဟုတ်) Emoji ID ဂဏန်း <code>5368324170671202286</code> ကို ရိုက်ပို့နိုင်ပါသည်။`,
+        ]),
+      ].join('\n'),
+      inlineKeyboard: [[{ text: '❌ ပယ်ဖျက်မည်', callback_data: 'admin:emojis' }]],
+    });
+    return;
+  }
+
+  if (data === 'admin:setquote') {
+    await kv.set(sessionKey(botUser.tgId), { step: 'await_owner_quote' }, { ttl: 900 });
+    await answer('Send Welcome Quote');
+    await sendRichCard(chatId, {
+      html: [
+        `📝 <b>Welcome Quote ပြင်ဆင်ရန် (Owner Only)</b>`,
+        '',
+        quoteBlock(
+          'စတိုး Welcome စာမျက်နှာတွင် ပြသလိုသော Quote စာသား (Telegram Premium Emoji များပါ ထည့်နိုင်သည်) ကို ရိုက်ပို့ပါ။ Default ပြန်ထားလိုပါက <code>reset</code> ဟု ပို့ပါ။'
+        ),
+      ].join('\n'),
+      inlineKeyboard: [[{ text: '❌ ပယ်ဖျက်မည်', callback_data: 'admin:emojis' }]],
+    });
+    return;
+  }
+
+  if (data === 'admin:resetemojis') {
+    const nextSettings = await updateStoreConfig({ customEmojis: {}, welcomeQuoteHtml: '' });
+    await answer('Reset to defaults');
+    const view = buildAdminEmojiPanelView(nextSettings);
+    if (messageId) await editRichCard(chatId, messageId, view);
+    else await sendRichCard(chatId, view);
+    return;
+  }
+
   if (data === 'admin:orders') {
     await answer();
     const recent = await listRecentOrders(20);
-    const view = buildOrdersView(recent, true);
+    const view = buildOrdersView(recent, true, settings);
     if (messageId) await editRichCard(chatId, messageId, view);
     else await sendRichCard(chatId, view);
     return;
@@ -247,12 +321,10 @@ export default async function (callbackQuery) {
   if (data === 'admin:topups') {
     await answer();
     const pending = await listPendingTopups(10);
-    const rows = pending.map((t) => [
-      t.requestNumber,
-      `@${t.buyerUsername || t.buyerTgId}`,
-      `+${t.coins} 🪙`,
-      t.transactionRef,
-    ]);
+    const lines = pending.map(
+      (t) =>
+        `<code>${escapeHtml(t.requestNumber)}</code> · ${eCoin} <code>+${t.coins} Coins</code>\n  • @${escapeHtml(t.buyerUsername || t.buyerTgId)} · Ref: <code>${escapeHtml(t.transactionRef)}</code>`
+    );
     const inlineKeyboard = pending.map((t) => [
       { text: `✅ Approve ${t.requestNumber} (+${t.coins})`, callback_data: `approve_topup:${t.id}` },
       { text: '❌ Reject', callback_data: `reject_topup:${t.id}` },
@@ -260,14 +332,14 @@ export default async function (callbackQuery) {
     inlineKeyboard.push([{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]);
 
     const view = {
-      markdown: [
-        '# ⏳ စောင့်ဆိုင်းနေသော Coin Top-ups',
+      html: [
+        `⏳ <b>စောင့်ဆိုင်းနေသော Coin Top-ups (${pending.length})</b>`,
         '',
-        rows.length
-          ? buildMarkdownTable(['Request #', 'Buyer', 'Coins', 'Ref'], rows)
-          : '> စောင့်ဆိုင်းနေသော Top-up မရှိပါ။',
+        quoteBlock(
+          lines.length ? lines.join('\n\n') : 'စောင့်ဆိုင်းနေသော Top-up မရှိပါ။',
+          { expandable: lines.length > 4 }
+        ),
       ].join('\n'),
-      html: `<b>⏳ Pending Top-ups (${pending.length})</b>`,
       inlineKeyboard,
     };
     if (messageId) await editRichCard(chatId, messageId, view);
@@ -284,25 +356,28 @@ export default async function (callbackQuery) {
     }
     await answer(`Approved +${res.request.coins} Coins`);
     const updatedView = {
-      markdown: [
-        `# ✅ Top-up အတည်ပြုပြီး (${res.request.requestNumber})`,
+      html: [
+        `${eSuccess} <b>Top-up အတည်ပြုပြီး (${escapeHtml(res.request.requestNumber)})</b>`,
         '',
-        `Buyer **@${res.request.buyerUsername || res.request.buyerTgId}** ထံသို့ **+${res.request.coins} Coins** ထည့်သွင်းပြီးပါပြီ။`,
-        `Orders History & Store Stats တွင် အလိုအလျောက် မှတ်တမ်းဝင်ပြီးပါပြီ။`,
+        quoteBlock([
+          `👤 <b>Buyer:</b> <code>@${escapeHtml(res.request.buyerUsername || res.request.buyerTgId)}</code>`,
+          `${eCoin} <b>Added:</b> <code>+${res.request.coins} Coins</code>`,
+          `📊 Orders History &amp; Store Stats တွင် အလိုအလျောက် မှတ်တမ်းဝင်ပြီးပါပြီ။`,
+        ]),
       ].join('\n'),
-      html: `<b>✅ Approved ${escapeHtml(res.request.requestNumber)}</b> (+${res.request.coins} Coins)`,
       inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
     };
     if (messageId) await editRichCard(chatId, messageId, updatedView);
 
     await sendRichCard(res.request.buyerTgId, {
-      markdown: [
-        `# ✅ Coin ဖြည့်သွင်းမှု အောင်မြင်ပါသည် (${res.request.requestNumber})`,
+      html: [
+        `${eSuccess} <b>Coin ဖြည့်သွင်းမှု အောင်မြင်ပါသည် (${escapeHtml(res.request.requestNumber)})</b>`,
         '',
-        `**+${res.request.coins} Coins** ကို သင့်အကောင့်ထဲသို့ ထည့်သွင်းပြီးပါပြီ။`,
-        `💼 လက်ရှိ Coin လက်ကျန်: **${res.user?.balanceCoins ?? res.request.coins} Coins**`,
+        quoteBlock([
+          `${eCoin} <code>+${res.request.coins} Coins</code> ကို သင့်အကောင့်ထဲသို့ ထည့်သွင်းပြီးပါပြီ။`,
+          `💼 <b>လက်ရှိ Coin လက်ကျန်:</b> <code>${res.user?.balanceCoins ?? res.request.coins} Coins</code>`,
+        ]),
       ].join('\n'),
-      html: `<b>✅ +${res.request.coins} Coins Credited!</b>`,
       inlineKeyboard: [[{ text: '🛒 ဈေးဝယ်မည်', callback_data: 'menu:catalog:all' }]],
     });
     return;
@@ -318,8 +393,11 @@ export default async function (callbackQuery) {
     await answer('Rejected');
     if (messageId) {
       await editRichCard(chatId, messageId, {
-        markdown: `# ❌ Top-up ငြင်းပယ်ပြီး (${res.request.requestNumber})`,
-        html: `<b>❌ Rejected ${escapeHtml(res.request.requestNumber)}</b>`,
+        html: [
+          `❌ <b>Top-up ငြင်းပယ်ပြီး (${escapeHtml(res.request.requestNumber)})</b>`,
+          '',
+          quoteBlock(`Buyer @${escapeHtml(res.request.buyerUsername || res.request.buyerTgId)} ၏ တောင်းဆိုမှုကို ငြင်းပယ်ထားပါသည်။`),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
       });
     }
@@ -337,19 +415,26 @@ export default async function (callbackQuery) {
     await answer(isComplete ? 'Order completed' : 'Order cancelled');
     if (messageId) {
       await editRichCard(chatId, messageId, {
-        markdown: `# ${isComplete ? '✅' : '❌'} Order ${updated.orderNumber} — ${updated.status.toUpperCase()}`,
-        html: `<b>Order ${escapeHtml(updated.orderNumber)}</b>: ${updated.status}`,
+        html: [
+          `${isComplete ? eSuccess : '❌'} <b>Order ${escapeHtml(updated.orderNumber)} — ${updated.status.toUpperCase()}</b>`,
+          '',
+          quoteBlock([
+            `${eOrder} <b>ပစ္စည်း:</b> ${escapeHtml(updated.productName)}`,
+            `🎯 <b>Target:</b> <code>${escapeHtml(updated.targetInfo)}</code>`,
+          ]),
+        ].join('\n'),
         inlineKeyboard: [[{ text: '👑 Owner Panel', callback_data: 'admin:panel' }]],
       });
     }
     await sendRichCard(updated.buyerTgId, {
-      markdown: [
-        `# ${isComplete ? '✅ အော်ဒါ ပြီးစီးပါပြီ' : '❌ အော်ဒါ ပယ်ဖျက်လိုက်ပါသည်'} (${updated.orderNumber})`,
+      html: [
+        `${isComplete ? eSuccess : '❌'} <b>${isComplete ? 'အော်ဒါ ပြီးစီးပါပြီ' : 'အော်ဒါ ပယ်ဖျက်လိုက်ပါသည်'} (${escapeHtml(updated.orderNumber)})</b>`,
         '',
-        `**ပစ္စည်း:** ${updated.productName}`,
-        `**Target:** ${updated.targetInfo}`,
+        quoteBlock([
+          `${eOrder} <b>ပစ္စည်း:</b> ${escapeHtml(updated.productName)}`,
+          `🎯 <b>Target:</b> <code>${escapeHtml(updated.targetInfo)}</code>`,
+        ]),
       ].join('\n'),
-      html: `<b>Order ${escapeHtml(updated.orderNumber)}</b>: ${updated.status}`,
       inlineKeyboard: [[{ text: '📦 မှတ်တမ်းကြည့်မည်', callback_data: 'menu:orders' }]],
     });
   }

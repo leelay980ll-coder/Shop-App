@@ -3,7 +3,6 @@ import {
   Ban,
   ChevronRight,
   Coins,
-  Crown,
   Edit3,
   ExternalLink,
   Globe,
@@ -79,13 +78,17 @@ export default function App() {
   const {
     products,
     orders,
+    buyerOrders,
     topupRequests,
+    buyerTopupRequests,
     stats,
     hasTelegramAuth,
     glassSettings,
     saveGlassSettings,
     ownerMode,
     setOwnerMode,
+    verifyAndUnlockOwner,
+    updateOwnerPassword,
     userProfile,
     userWallets,
     coinLedger,
@@ -274,11 +277,6 @@ export default function App() {
     setTopupModalOpen(true);
   }, [triggerHaptic]);
 
-  const openOwner = useCallback(() => {
-    triggerHaptic('medium');
-    setOwnerModalOpen(true);
-  }, [triggerHaptic]);
-
   const handleSelectTab = useCallback((tab: NavTab) => {
     setCurrentTab(tab);
   }, []);
@@ -312,9 +310,8 @@ export default function App() {
 
   const handleVerifyPin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (ownerPinInput === '7777') {
+    if (verifyAndUnlockOwner(ownerPinInput)) {
       triggerHaptic('heavy');
-      setOwnerMode(true);
       setPinPromptOpen(false);
       setOwnerModalOpen(true);
     } else {
@@ -371,14 +368,6 @@ export default function App() {
       openTelegramTarget(resolvedGroupLink);
     }
   };
-
-  const buyerOrders = useMemo(() => {
-    return orders.filter(
-      (ord) =>
-        ord.buyerTelegramId === userProfile.telegramId ||
-        ord.buyerTelegramUsername.toLowerCase() === userProfile.username.toLowerCase()
-    );
-  }, [orders, userProfile]);
 
   const storeName = userProfile.storeName || 'မြန်မာ Telegram စတိုး';
   const storeLogoEmoji = userProfile.storeLogoEmoji || '💎';
@@ -503,7 +492,7 @@ export default function App() {
                 <p className="text-center text-sm font-bold text-white">{t.pinTitle}</p>
                 <input
                   type="password"
-                  maxLength={6}
+                  maxLength={32}
                   value={ownerPinInput}
                   onChange={(e) => { setOwnerPinInput(e.target.value); setPinError(false); }}
                   placeholder={t.pinPlaceholder}
@@ -612,23 +601,6 @@ export default function App() {
               <span className="font-mono">{userProfile.balanceCoins}</span>
               <span className="text-[11px] font-extrabold text-amber-300">+</span>
             </LiquidGlassSurface>
-
-            {ownerMode && (
-              <LiquidGlassSurface
-                as="button"
-                type="button"
-                quality="lite"
-                onClick={openOwner}
-                aria-label={t.ownerAria}
-                params={liteGlassParams}
-                borderRadius="pill"
-                tint="rgba(245, 158, 11, 0.2)"
-                className="inline-flex h-9 items-center gap-1 px-3 text-xs font-semibold text-amber-200 cursor-pointer active:scale-95 transition-transform"
-              >
-                <Crown className="h-3.5 w-3.5 text-amber-300" />
-                <span className="hidden sm:inline">{t.ownerShort}</span>
-              </LiquidGlassSurface>
-            )}
           </div>
         </LiquidGlassSurface>
       </div>
@@ -1046,7 +1018,7 @@ export default function App() {
       {topupModalOpen && (
         <CoinTopupModal
           userProfile={userProfile}
-          topupRequests={topupRequests}
+          topupRequests={buyerTopupRequests}
           lang={lang}
           onClose={() => setTopupModalOpen(false)}
           onSubmitTopupRequest={submitTopupRequest}
@@ -1195,7 +1167,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Owner Dashboard Modal (Strictly hidden from buyers; opened via 5 taps on logo + PIN 7777) */}
+      {/* Owner Dashboard Modal (Strictly hidden from buyers; opened ONLY via 5-tap logo gesture + Owner Password) */}
       {ownerModalOpen && (
         <OwnerDashboard
           products={products}
@@ -1217,6 +1189,7 @@ export default function App() {
           onAddProduct={addProduct}
           onDeleteProduct={deleteProduct}
           onUpdateUserProfile={updateUserProfile}
+          onChangeOwnerPassword={updateOwnerPassword}
           onExportBackup={exportBackupJson}
           onImportBackup={importBackupJson}
           onOpenGlassTuner={() => {
@@ -1251,7 +1224,7 @@ export default function App() {
             <form onSubmit={handleVerifyPin} className="mt-5 space-y-4">
               <input
                 type="password"
-                maxLength={6}
+                maxLength={32}
                 value={ownerPinInput}
                 onChange={(e) => {
                   setOwnerPinInput(e.target.value);

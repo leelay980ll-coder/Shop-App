@@ -1,5 +1,5 @@
 import { EndpointError, tasks } from 'sdk';
-import { buildMarkdownTable, escapeHtml, formatMmk } from '../lib/formatters.js';
+import { escapeHtml, quoteBlock } from '../lib/formatters.js';
 import {
   adjustUserCoinsByOwner,
   approveTopupById,
@@ -84,8 +84,11 @@ export default async function (input, ctx) {
     }
     try {
       await tasks.enqueue('notifyOwners', {
-        markdown: `# 🔄 Order ${updated.orderNumber} → ${updated.status}`,
-        html: `<b>Order ${escapeHtml(updated.orderNumber)}</b>: ${updated.status}`,
+        html: [
+          `🔄 <b>Order ${escapeHtml(updated.orderNumber)} → ${escapeHtml(updated.status.toUpperCase())}</b>`,
+          '',
+          quoteBlock(`📦 ${escapeHtml(updated.productName)}`),
+        ].join('\n'),
       });
     } catch {
       /* non-blocking */

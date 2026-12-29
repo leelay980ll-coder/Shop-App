@@ -1,4 +1,4 @@
-import type { CoinLedgerEntry, UserWalletRecord } from '../types';
+import type { AppLanguage, CoinLedgerEntry, UserPersonalSettings, UserWalletRecord } from '../types';
 import { normalizeTgHandle } from './storeConfig';
 
 export interface WalletDbState {
@@ -24,6 +24,95 @@ export function resolveWalletUserKey(identity: WalletUserIdentity): string {
   const handle = normalizeTgHandle(identity.username);
   if (handle) return `u:${handle}`;
   return 'guest';
+}
+
+export function doesRecordBelongToUser(
+  record: {
+    buyerUserKey?: string | null;
+    buyerTelegramId?: string | number | null;
+    buyerTelegramUsername?: string | null;
+  },
+  identity: WalletUserIdentity
+): boolean {
+  const activeKey = resolveWalletUserKey(identity);
+  if (activeKey === 'guest') return false;
+
+  const recKey = String(record.buyerUserKey ?? '').trim();
+  if (recKey) {
+    return recKey === activeKey;
+  }
+
+  const activeTgId = String(identity.telegramId ?? '').trim();
+  const recTgId = String(record.buyerTelegramId ?? '').trim();
+  if (activeTgId && recTgId) {
+    return activeTgId === recTgId;
+  }
+
+  // If both IDs exist and conflict, never match by username alone
+  if (activeTgId && recTgId && activeTgId !== recTgId) {
+    return false;
+  }
+
+  const activeHandle = normalizeTgHandle(identity.username);
+  const recHandle = normalizeTgHandle(record.buyerTelegramUsername);
+  if (activeHandle && recHandle && (!activeTgId || !recTgId)) {
+    return activeHandle === recHandle;
+  }
+
+  return false;
+}
+
+export function resolveUserPersonalSettings(
+  prefsMap: Record<string, UserPersonalSettings>,
+  identity: WalletUserIdentity,
+  defaultLanguage: AppLanguage = 'my'
+): UserPersonalSettings {
+  const key = resolveWalletUserKey(identity);
+  const tgId = String(identity.telegramId ?? '').trim();
+  const cleanUser = String(identity.username ?? '').replace(/^@+/, '').trim() || tgId;
+  const cleanName = String(identity.fullName ?? '').trim() || cleanUser;
+
+  const existing = prefsMap[key];
+  if (existing) {
+    return {
+      ...existing,
+      userKey: key,
+      telegramId: tgId || existing.telegramId,
+      username: cleanUser || existing.username,
+      fullName: cleanName || existing.fullName,
+    };
+  }
+
+  return {
+    userKey: key,
+    telegramId: tgId,
+    username: cleanUser,
+    fullName: cleanName,
+    phone: '',
+    language: defaultLanguage,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function updateUserPersonalSettingsInMap(
+  prefsMap: Record<string, UserPersonalSettings>,
+  identity: WalletUserIdentity,
+  patch: Partial<Pick<UserPersonalSettings, 'phone' | 'language' | 'fullName' | 'username' | 'photoUrl'>>
+): Record<string, UserPersonalSettings> {
+  const key = resolveWalletUserKey(identity);
+  if (key === 'guest') return prefsMap;
+  const current = resolveUserPersonalSettings(prefsMap, identity);
+  const nextEntry: UserPersonalSettings = {
+    ...current,
+    ...patch,
+    userKey: key,
+    telegramId: String(identity.telegramId ?? current.telegramId).trim(),
+    updatedAt: new Date().toISOString(),
+  };
+  return {
+    ...prefsMap,
+    [key]: nextEntry,
+  };
 }
 
 export function findWalletEntry(

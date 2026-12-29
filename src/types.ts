@@ -18,6 +18,7 @@ export interface OrderRecord {
   orderNumber: string;
   productName: string;
   category: string;
+  buyerUserKey?: string;
   buyerTelegramUsername: string;
   buyerTelegramId: string;
   targetUsernameOrNumber: string;
@@ -76,6 +77,7 @@ export interface BannedUserRecord {
 export interface TopupRequest {
   id: string;
   requestNumber: string;
+  buyerUserKey?: string;
   buyerTelegramId: string;
   buyerTelegramUsername: string;
   buyerFullName: string;
@@ -87,6 +89,17 @@ export interface TopupRequest {
   createdAt: string;
   reviewedAt?: string;
   note?: string;
+}
+
+export interface UserPersonalSettings {
+  userKey: string;
+  telegramId: string;
+  username: string;
+  fullName: string;
+  phone: string;
+  language: AppLanguage;
+  photoUrl?: string;
+  updatedAt: string;
 }
 
 export interface UserProfile {
@@ -109,6 +122,7 @@ export interface UserProfile {
   loginBgPreset?: WallpaperPreset;
   loginBgImageUrl?: string;
   language?: AppLanguage;
+  ownerPasswordHash?: string;
   ownerStatsItems?: TopStatItem[];
   storeCategories?: StoreCategoryItem[];
   paymentAccounts?: PaymentAccountItem[];
