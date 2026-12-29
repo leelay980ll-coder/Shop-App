@@ -130,3 +130,30 @@ export const COIN_PACKAGES: CoinTopupPackage[] = [
   { id: 'c4', coins: 1200, priceKyat: 36000, bonus: '၂၀% ပိုရသည်' },
   { id: 'c5', coins: 3000, priceKyat: 85000, bonus: '၃၀% ပိုရသည် (VIP)' },
 ];
+
+export interface UserWalletRecord {
+  userKey: string;
+  telegramId: string;
+  username: string;
+  fullName: string;
+  balanceCoins: number;
+  balanceTon: number;
+  balanceStars: number;
+  updatedAt: string;
+}
+
+export interface CoinLedgerEntry {
+  id: string;
+  txKey: string;
+  userKey: string;
+  telegramId: string;
+  username: string;
+  delta: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  kind: 'topup_approve' | 'owner_adjust' | 'purchase' | 'refund';
+  refId?: string;
+  note?: string;
+  createdAt: string;
+}
+

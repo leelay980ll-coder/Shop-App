@@ -87,6 +87,8 @@ export default function App() {
     ownerMode,
     setOwnerMode,
     userProfile,
+    userWallets,
+    coinLedger,
     updateUserProfile,
     adjustCoins,
     deductCoins,
@@ -1201,6 +1203,8 @@ export default function App() {
           topupRequests={topupRequests}
           stats={stats}
           userProfile={userProfile}
+          userWallets={userWallets}
+          coinLedger={coinLedger}
           lang={lang}
           onChangeLanguage={handleChangeLanguage}
           onClose={() => setOwnerModalOpen(false)}

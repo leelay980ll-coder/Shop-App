@@ -46,6 +46,7 @@ import {
 import {
   COIN_PACKAGES,
   type AppLanguage,
+  type CoinLedgerEntry,
   type CoinTopupPackage,
   type OrderRecord,
   type PaymentAccountItem,
@@ -56,6 +57,7 @@ import {
   type TopStatItem,
   type TopupRequest,
   type UserProfile,
+  type UserWalletRecord,
   type WallpaperPreset,
 } from '../types';
 
@@ -65,13 +67,18 @@ interface OwnerDashboardProps {
   topupRequests: TopupRequest[];
   stats: StoreStats;
   userProfile: UserProfile;
+  userWallets?: UserWalletRecord[];
+  coinLedger?: CoinLedgerEntry[];
   lang?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
   onClose: () => void;
   onUpdateStatus: (orderId: string, status: OrderRecord['status'], notes?: string) => void;
   onApproveTopup: (requestId: string) => boolean;
   onRejectTopup: (requestId: string) => void;
-  onAdjustCoins: (delta: number) => void;
+  onAdjustCoins: (
+    delta: number,
+    targetUser?: { telegramId?: string; username?: string; fullName?: string }
+  ) => void;
   onBanUser: (input: { telegramId?: string; username?: string; fullName?: string; reason?: string }) => void;
   onUnbanUser: (target: { id?: string; telegramId?: string; username?: string }) => void;
   onAddProduct: (product: Omit<ProductItem, 'id'>) => void;
@@ -107,6 +114,8 @@ export function OwnerDashboard({
   topupRequests,
   stats,
   userProfile,
+  userWallets = [],
+  coinLedger = [],
   lang = 'my',
   onChangeLanguage,
   onClose,
@@ -131,6 +140,8 @@ export function OwnerDashboard({
   const pendingTopupCount = countPendingTopups(topupRequests);
   const bannedUsers = userProfile.bannedUsers ?? [];
   const [manualCoinInput, setManualCoinInput] = useState('100');
+  const [coinTargetTgId, setCoinTargetTgId] = useState(userProfile.telegramId || '');
+  const [coinTargetUsername, setCoinTargetUsername] = useState(userProfile.username || '');
   const [banTgIdInput, setBanTgIdInput] = useState('');
   const [banUsernameInput, setBanUsernameInput] = useState('');
   const [banReasonInput, setBanReasonInput] = useState('');
@@ -146,30 +157,69 @@ export function OwnerDashboard({
   const knownUsers = useMemo(() => {
     const map = new Map<
       string,
-      { telegramId: string; username: string; fullName: string; orderCount: number }
+      {
+        telegramId: string;
+        username: string;
+        fullName: string;
+        orderCount: number;
+        balanceCoins: number;
+      }
     >();
-    const addEntry = (id: string, uname: string, name: string, incrementOrder: boolean) => {
+
+    const lookupBalance = (id: string, uname: string): number | undefined => {
+      const cleanId = id.trim();
+      const cleanUser = uname.replace(/^@+/, '').trim().toLowerCase();
+      const matched = userWallets.find(
+        (w) =>
+          (cleanId && w.telegramId === cleanId) ||
+          (cleanUser && w.username.replace(/^@+/, '').trim().toLowerCase() === cleanUser)
+      );
+      return matched ? matched.balanceCoins : undefined;
+    };
+
+    const addEntry = (
+      id: string,
+      uname: string,
+      name: string,
+      incrementOrder: boolean,
+      explicitCoins?: number
+    ) => {
       const cleanId = (id ?? '').trim();
       const cleanUser = (uname ?? '').replace(/^@+/, '').trim();
       if (!cleanId && !cleanUser) return;
       const key = cleanId ? `id:${cleanId}` : `u:${cleanUser.toLowerCase()}`;
+      const resolvedBalance =
+        explicitCoins !== undefined ? explicitCoins : lookupBalance(cleanId, cleanUser) ?? 0;
+
       const existing = map.get(key);
       if (existing) {
         if (incrementOrder) existing.orderCount += 1;
         if (!existing.fullName && name) existing.fullName = name;
         if (!existing.username && cleanUser) existing.username = cleanUser;
+        if (explicitCoins !== undefined) existing.balanceCoins = explicitCoins;
       } else {
         map.set(key, {
           telegramId: cleanId,
           username: cleanUser || cleanId,
           fullName: (name ?? '').trim() || cleanUser || 'Telegram User',
           orderCount: incrementOrder ? 1 : 0,
+          balanceCoins: resolvedBalance,
         });
       }
     };
 
+    for (const w of userWallets) {
+      if (w.userKey === 'guest' && !w.telegramId && !w.username) continue;
+      addEntry(w.telegramId, w.username, w.fullName, false, w.balanceCoins);
+    }
     if (userProfile.telegramId || userProfile.username) {
-      addEntry(userProfile.telegramId, userProfile.username, userProfile.fullName, false);
+      addEntry(
+        userProfile.telegramId,
+        userProfile.username,
+        userProfile.fullName,
+        false,
+        userProfile.balanceCoins
+      );
     }
     for (const ord of orders) {
       addEntry(ord.buyerTelegramId, ord.buyerTelegramUsername, ord.buyerTelegramUsername, true);
@@ -178,7 +228,7 @@ export function OwnerDashboard({
       addEntry(req.buyerTelegramId, req.buyerTelegramUsername, req.buyerFullName, true);
     }
     return Array.from(map.values());
-  }, [orders, topupRequests, userProfile.fullName, userProfile.telegramId, userProfile.username]);
+  }, [orders, topupRequests, userProfile.balanceCoins, userProfile.fullName, userProfile.telegramId, userProfile.username, userWallets]);
 
   // New product form state
   const [name, setName] = useState('');
@@ -484,14 +534,48 @@ export function OwnerDashboard({
     }
   };
 
+  const selectedCoinWallet = useMemo(() => {
+    const cleanId = coinTargetTgId.trim();
+    const cleanUser = coinTargetUsername.replace(/^@+/, '').trim().toLowerCase();
+    if (!cleanId && !cleanUser) {
+      return {
+        telegramId: userProfile.telegramId,
+        username: userProfile.username,
+        fullName: userProfile.fullName,
+        balanceCoins: userProfile.balanceCoins,
+      };
+    }
+    const found = knownUsers.find(
+      (u) =>
+        (cleanId && u.telegramId === cleanId) ||
+        (cleanUser && u.username.toLowerCase() === cleanUser)
+    );
+    if (found) return found;
+    return {
+      telegramId: cleanId,
+      username: cleanUser || cleanId,
+      fullName: cleanUser || cleanId,
+      balanceCoins: 0,
+    };
+  }, [coinTargetTgId, coinTargetUsername, knownUsers, userProfile.balanceCoins, userProfile.fullName, userProfile.telegramId, userProfile.username]);
+
   const handleManualCoinAdjust = (sign: 1 | -1) => {
     const amount = Math.abs(Math.round(Number(manualCoinInput) || 0));
     if (amount <= 0) return;
-    onAdjustCoins(sign * amount);
+    const targetPayload =
+      coinTargetTgId.trim() || coinTargetUsername.trim()
+        ? {
+            telegramId: coinTargetTgId.trim(),
+            username: coinTargetUsername.replace(/^@+/, '').trim(),
+            fullName: selectedCoinWallet.fullName,
+          }
+        : undefined;
+    onAdjustCoins(sign * amount, targetPayload);
+    const targetDisplay = selectedCoinWallet.username || selectedCoinWallet.telegramId || 'User';
     setSuccessMsg(
       lang === 'en'
-        ? `Updated Coin balance by ${sign > 0 ? '+' : '-'}${amount} Coins.`
-        : `Coin လက်ကျန်ကို ${sign > 0 ? '+' : '-'}${amount} Coins ပြင်ဆင်ပြီးပါပြီ။`
+        ? `Updated @${targetDisplay} by ${sign > 0 ? '+' : '-'}${amount} Coins.`
+        : `@${targetDisplay} ၏ Coin လက်ကျန်ကို ${sign > 0 ? '+' : '-'}${amount} Coins ပြင်ဆင်ပြီးပါပြီ။`
     );
     setTimeout(() => setSuccessMsg(null), 2500);
   };
@@ -817,17 +901,75 @@ export function OwnerDashboard({
 
           {activeTab === 'topups' && (
             <div className="space-y-4">
-              {/* Manual Coin Adjust Tool */}
+              {/* Manual Coin Adjust Tool (Strictly Per-User Target) */}
               <div className="rounded-2xl border border-amber-400/25 bg-amber-500/[0.08] p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2 text-xs font-bold text-amber-200">
                     <Coins className="h-4 w-4 text-amber-300" />
                     {t.ownerManualCoinTitle}
                   </span>
-                  <span className="font-mono text-xs font-bold text-white">
-                    @{userProfile.username}: {userProfile.balanceCoins} Coins
+                  <span className="font-mono text-xs font-bold text-white" data-testid="coin-target-balance">
+                    @{selectedCoinWallet.username || selectedCoinWallet.telegramId || 'user'}:{' '}
+                    {selectedCoinWallet.balanceCoins} Coins
                   </span>
                 </div>
+
+                {/* User Picker + Direct Telegram ID / Username Input */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    data-testid="coin-target-select"
+                    value={
+                      knownUsers.find(
+                        (u) =>
+                          (coinTargetTgId && u.telegramId === coinTargetTgId) ||
+                          (coinTargetUsername &&
+                            u.username.toLowerCase() === coinTargetUsername.replace(/^@+/, '').toLowerCase())
+                      )?.telegramId ||
+                      coinTargetUsername ||
+                      ''
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const picked = knownUsers.find(
+                        (u) => u.telegramId === val || u.username === val
+                      );
+                      if (picked) {
+                        setCoinTargetTgId(picked.telegramId);
+                        setCoinTargetUsername(picked.username);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  >
+                    <option value="">
+                      {lang === 'en' ? 'Select User...' : 'User ရွေးချယ်ရန်...'}
+                    </option>
+                    {knownUsers.map((usr) => (
+                      <option
+                        key={`opt:${usr.telegramId}:${usr.username}`}
+                        value={usr.telegramId || usr.username}
+                      >
+                        @{usr.username} ({usr.balanceCoins} Coins)
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    data-testid="coin-target-id-input"
+                    value={coinTargetTgId}
+                    onChange={(e) => setCoinTargetTgId(e.target.value)}
+                    placeholder="Telegram ID (e.g. 98471022)"
+                    className="w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    data-testid="coin-target-username-input"
+                    value={coinTargetUsername}
+                    onChange={(e) => setCoinTargetUsername(e.target.value)}
+                    placeholder="@username"
+                    className="w-full rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
                 <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                   <input
                     type="number"
@@ -1328,7 +1470,7 @@ export function OwnerDashboard({
                       return (
                         <div
                           key={`${usr.telegramId}:${usr.username}`}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5"
+                          className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5"
                         >
                           <div className="min-w-0">
                             <p className="truncate text-xs font-bold text-white">
@@ -1339,37 +1481,101 @@ export function OwnerDashboard({
                             </p>
                             <p className="font-mono text-[10.5px] text-slate-400">
                               {usr.telegramId ? `ID: ${usr.telegramId} · ` : ''}
+                              <span className="text-amber-300 font-bold">
+                                {usr.balanceCoins} Coins
+                              </span>{' '}
+                              ·{' '}
                               {lang === 'en' ? `Orders: ${usr.orderCount}` : `အော်ဒါ: ${usr.orderCount}`}
                             </p>
                           </div>
-                          {banMatch ? (
-                            <button
-                              type="button"
-                              onClick={() => onUnbanUser({ id: banMatch.id })}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/25 px-3 py-1.5 text-xs font-bold text-emerald-200 border border-emerald-500/35 hover:bg-emerald-500/35 cursor-pointer active:scale-95"
-                            >
-                              <UserCheck className="h-3.5 w-3.5" />
-                              <span>{lang === 'en' ? 'Unban' : 'Unban'}</span>
-                            </button>
-                          ) : (
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               onClick={() =>
-                                onBanUser({
+                                onAdjustCoins(100, {
                                   telegramId: usr.telegramId,
                                   username: usr.username,
                                   fullName: usr.fullName,
                                 })
                               }
-                              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-1.5 text-xs font-bold text-rose-200 border border-rose-500/30 hover:bg-rose-500/35 cursor-pointer active:scale-95"
+                              className="rounded-xl bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 border border-amber-500/30 hover:bg-amber-500/30 cursor-pointer active:scale-95"
                             >
-                              <Ban className="h-3.5 w-3.5" />
-                              <span>{lang === 'en' ? 'Ban' : 'Ban'}</span>
+                              +100 🪙
                             </button>
-                          )}
+                            {banMatch ? (
+                              <button
+                                type="button"
+                                onClick={() => onUnbanUser({ id: banMatch.id })}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/25 px-3 py-1.5 text-xs font-bold text-emerald-200 border border-emerald-500/35 hover:bg-emerald-500/35 cursor-pointer active:scale-95"
+                              >
+                                <UserCheck className="h-3.5 w-3.5" />
+                                <span>{lang === 'en' ? 'Unban' : 'Unban'}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onBanUser({
+                                    telegramId: usr.telegramId,
+                                    username: usr.username,
+                                    fullName: usr.fullName,
+                                  })
+                                }
+                                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-1.5 text-xs font-bold text-rose-200 border border-rose-500/30 hover:bg-rose-500/35 cursor-pointer active:scale-95"
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                <span>{lang === 'en' ? 'Ban' : 'Ban'}</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+
+              {/* Per-User Coin Ledger Audit Log */}
+              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 space-y-2.5">
+                <p className="flex items-center gap-2 text-xs font-bold text-white">
+                  <Database className="h-4 w-4 text-amber-300" />
+                  <span>
+                    {lang === 'en'
+                      ? `Coin Database Ledger (${coinLedger.length})`
+                      : `တစ်ဦးချင်း Coin မှတ်တမ်း Ledger (${coinLedger.length})`}
+                  </span>
+                </p>
+
+                {coinLedger.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-slate-400">
+                    {lang === 'en' ? 'No coin transactions recorded yet.' : 'Coin အဝင်အထွက် မှတ်တမ်း မရှိသေးပါ။'}
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                    {coinLedger.slice(0, 30).map((tx) => (
+                      <div
+                        key={tx.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-white">
+                            @{tx.username || tx.telegramId}{' '}
+                            <span className="text-slate-400">({tx.refId || tx.kind})</span>
+                          </p>
+                          <p className="truncate text-[10px] text-slate-400">
+                            {tx.balanceBefore} → <span className="text-cyan-300">{tx.balanceAfter} Coins</span>
+                            {tx.note ? ` · ${tx.note}` : ''}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono font-bold ${
+                            tx.delta >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {tx.delta >= 0 ? `+${tx.delta}` : tx.delta} 🪙
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { INITIAL_ORDERS, INITIAL_PRODUCTS, INITIAL_STATS } from '../data/seedStore';
 import {
   extractTelegramUser,
@@ -9,12 +9,13 @@ import {
 import {
   buildStoreBackup,
   loadMediaImage,
+  loadWalletDbSnapshot,
   parseStoreBackup,
   saveMediaImage,
+  saveWalletDbSnapshot,
   stripDataUrlForStorage,
 } from '../utils/localDb';
 import {
-  applyCoinDelta,
   approveTopupInList,
   createPendingTopupRequest,
   rejectTopupInList,
@@ -28,17 +29,27 @@ import {
   removeBannedUser,
 } from '../utils/storeConfig';
 import {
+  applyAtomicCoinTransaction,
+  ensureUserWalletInMap,
+  findWalletEntry,
+  type WalletDbState,
+  type WalletUserIdentity,
+} from '../utils/userWalletDb';
+import { callTgCloudEndpoint, hasTgCloudServerless } from '../utils/tgcloudClient';
+import {
   DEFAULT_GLASS_PARAMS,
   DEFAULT_LENS_MAGNIFICATION,
   DEFAULT_RIM_DIRECTION,
   type LiquidGlassParams,
 } from '../utils/liquidGlassMath';
 import type {
+  CoinLedgerEntry,
   OrderRecord,
   ProductItem,
   StoreStats,
   TopupRequest,
   UserProfile,
+  UserWalletRecord,
 } from '../types';
 
 export interface SavedGlassSettings {
@@ -52,6 +63,8 @@ const DEFAULT_SAVED_GLASS_SETTINGS: SavedGlassSettings = {
   lensMagnification: DEFAULT_LENS_MAGNIFICATION,
   rimDirection: DEFAULT_RIM_DIRECTION,
 };
+
+const WALLET_STORAGE_KEY = 'tg_store_wallet_db';
 
 function readTelegramUser(): TelegramWebAppUser | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -69,6 +82,61 @@ function safeSetItem(key: string, value: string): void {
   } catch {
     /* ignore storage quota errors */
   }
+}
+
+function loadInitialWalletDb(): WalletDbState {
+  const saved = localStorage.getItem(WALLET_STORAGE_KEY);
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved) as Partial<WalletDbState>;
+      if (parsed && typeof parsed.wallets === 'object' && parsed.wallets !== null) {
+        return {
+          wallets: parsed.wallets,
+          ledger: Array.isArray(parsed.ledger) ? parsed.ledger : [],
+        };
+      }
+    } catch {
+      /* fallback */
+    }
+  }
+
+  // First-time upgrade from legacy single-profile storage: migrate ONLY the exact matching user's own coins
+  const legacySaved = localStorage.getItem('tg_store_user_profile');
+  if (legacySaved) {
+    try {
+      const legacy = JSON.parse(legacySaved) as Partial<UserProfile>;
+      const legacyTgId = String(legacy.telegramId ?? '').trim();
+      const legacyUsername = String(legacy.username ?? '').trim();
+      const legacyCoins = Number(legacy.balanceCoins) || 0;
+      const isLegacyDemoAccount =
+        legacyTgId === '98471022' ||
+        legacyUsername.toLowerCase() === 'kyaw_zin_win' ||
+        legacy.fullName === 'ကျော်ဇင်ဝင်း';
+
+      if (!isLegacyDemoAccount && (legacyTgId || legacyUsername) && legacyCoins > 0) {
+        const res = applyAtomicCoinTransaction(
+          { wallets: {}, ledger: [] },
+          {
+            target: {
+              telegramId: legacyTgId,
+              username: legacyUsername,
+              fullName: legacy.fullName,
+            },
+            delta: legacyCoins,
+            txKey: `migrate:${legacyTgId || legacyUsername}`,
+            kind: 'owner_adjust',
+            refId: 'MIGRATE',
+            note: 'Initial per-user wallet migration',
+          }
+        );
+        if (res.ok) return res.state;
+      }
+    } catch {
+      /* ignore malformed legacy profile */
+    }
+  }
+
+  return { wallets: {}, ledger: [] };
 }
 
 export function useStoreData() {
@@ -129,6 +197,10 @@ export function useStoreData() {
     return INITIAL_STATS;
   });
 
+  const [walletDb, setWalletDb] = useState<WalletDbState>(() => loadInitialWalletDb());
+  const walletDbRef = useRef<WalletDbState>(walletDb);
+  walletDbRef.current = walletDb;
+
   const [ownerMode, setOwnerMode] = useState<boolean>(() => {
     return localStorage.getItem('tg_store_owner') === 'true';
   });
@@ -159,7 +231,7 @@ export function useStoreData() {
     return DEFAULT_SAVED_GLASS_SETTINGS;
   });
 
-  const [userProfile, setUserProfile] = useState<UserProfile>(() => {
+  const [rawUserProfile, setRawUserProfile] = useState<UserProfile>(() => {
     const defaults: UserProfile = {
       telegramId: '',
       username: '',
@@ -189,7 +261,6 @@ export function useStoreData() {
           parsed.username?.toLowerCase() === 'kyaw_zin_win' ||
           parsed.fullName === 'ကျော်ဇင်ဝင်း';
         if (isLegacyDemoAccount) {
-          // Strip legacy fake account fields while keeping store settings
           merged = {
             ...defaults,
             storeName: parsed.storeName ?? defaults.storeName,
@@ -208,7 +279,7 @@ export function useStoreData() {
             bannedUsers: parsed.bannedUsers,
           };
         } else {
-          merged = { ...defaults, ...parsed };
+          merged = { ...defaults, ...parsed, balanceCoins: 0 };
         }
       } catch {
         /* fallback */
@@ -224,44 +295,175 @@ export function useStoreData() {
         username: tgUser.username ?? tgUser.telegramId ?? '',
         fullName: tgUser.fullName ?? tgUser.username ?? 'Telegram User',
         photoUrl: tgUser.photoUrl,
+        balanceCoins: 0,
       };
     } else {
-      // Never leak any cached account details when not opened with a real Telegram account
       merged = {
         ...merged,
         telegramId: '',
         username: '',
         fullName: '',
         photoUrl: undefined,
+        balanceCoins: 0,
       };
     }
 
     return merged;
   });
 
-  // Hydrate large custom images asynchronously from IndexedDB (never bloats localStorage!)
+  // Always derive the current user's Coin balance exclusively from their own isolated wallet entry
+  const userProfile = useMemo<UserProfile>(() => {
+    const wallet = findWalletEntry(walletDb.wallets, {
+      telegramId: rawUserProfile.telegramId,
+      username: rawUserProfile.username,
+    });
+    return {
+      ...rawUserProfile,
+      balanceCoins: wallet ? wallet.balanceCoins : 0,
+    };
+  }, [rawUserProfile, walletDb.wallets]);
+
+  // Ensure the currently identified Telegram user always has an isolated wallet entry (starts at 0 Coins)
+  useEffect(() => {
+    if (!rawUserProfile.telegramId && !rawUserProfile.username) return;
+    setWalletDb((prev) => {
+      const existing = findWalletEntry(prev.wallets, {
+        telegramId: rawUserProfile.telegramId,
+        username: rawUserProfile.username,
+      });
+      if (
+        existing &&
+        existing.telegramId === rawUserProfile.telegramId &&
+        existing.username === rawUserProfile.username &&
+        existing.fullName === rawUserProfile.fullName
+      ) {
+        return prev;
+      }
+      const ensured = ensureUserWalletInMap(prev.wallets, {
+        telegramId: rawUserProfile.telegramId,
+        username: rawUserProfile.username,
+        fullName: rawUserProfile.fullName,
+      });
+      return { ...prev, wallets: ensured.wallets };
+    });
+  }, [rawUserProfile.telegramId, rawUserProfile.username, rawUserProfile.fullName]);
+
+  // Hydrate large custom images + backup Wallet DB snapshot from IndexedDB on boot
   useEffect(() => {
     let active = true;
     (async () => {
-      const [wpData, loginData, logoData] = await Promise.all([
+      const [wpData, loginData, logoData, idbWallet] = await Promise.all([
         loadMediaImage('wallpaper'),
         loadMediaImage('login_bg'),
         loadMediaImage('shop_logo'),
+        loadWalletDbSnapshot<WalletDbState>(),
       ]);
       if (!active) return;
+
       if (wpData || loginData || logoData) {
-        setUserProfile((prev) => ({
+        setRawUserProfile((prev) => ({
           ...prev,
           wallpaperImageUrl: wpData || prev.wallpaperImageUrl,
           loginBgImageUrl: loginData || prev.loginBgImageUrl,
           storeLogoImageUrl: logoData || prev.storeLogoImageUrl,
         }));
       }
+
+      if (idbWallet && idbWallet.wallets && Object.keys(walletDbRef.current.wallets).length === 0) {
+        setWalletDb({
+          wallets: idbWallet.wallets,
+          ledger: Array.isArray(idbWallet.ledger) ? idbWallet.ledger : [],
+        });
+      }
     })();
     return () => {
       active = false;
     };
   }, []);
+
+  // Sync live per-user database from Telegram Serverless (`tgcloud`) when running inside Bot Mini App
+  useEffect(() => {
+    if (!hasTgCloudServerless()) return;
+    let active = true;
+
+    (async () => {
+      interface CloudStatePayload {
+        user?: { tgId: number; username?: string; fullName?: string; balanceCoins?: number; isOwner?: boolean };
+        users?: Array<{ tgId: number; username?: string; fullName?: string; balanceCoins?: number }>;
+        coinLedger?: Array<{
+          id: number;
+          txKey: string;
+          tgId: number;
+          delta: number;
+          balanceBefore: number;
+          balanceAfter: number;
+          kind: CoinLedgerEntry['kind'];
+          refId?: string;
+          note?: string;
+          createdAt?: string | number;
+        }>;
+      }
+
+      const res = await callTgCloudEndpoint<CloudStatePayload>('getStoreState', {});
+      if (!active || !res.ok || !res.data) return;
+
+      const cloud = res.data;
+      setWalletDb((prev) => {
+        let nextWallets = { ...prev.wallets };
+        const upsertCloudUser = (u: {
+          tgId: number;
+          username?: string;
+          fullName?: string;
+          balanceCoins?: number;
+        }) => {
+          const tgId = String(u.tgId);
+          const key = `id:${tgId}`;
+          const existing = nextWallets[key];
+          nextWallets[key] = {
+            userKey: key,
+            telegramId: tgId,
+            username: u.username || existing?.username || tgId,
+            fullName: u.fullName || existing?.fullName || `User ${tgId}`,
+            balanceCoins: Math.max(0, Number(u.balanceCoins ?? existing?.balanceCoins ?? 0)),
+            balanceTon: existing?.balanceTon ?? 0,
+            balanceStars: existing?.balanceStars ?? 0,
+            updatedAt: new Date().toISOString(),
+          };
+        };
+
+        if (cloud.user) upsertCloudUser(cloud.user);
+        if (Array.isArray(cloud.users)) {
+          for (const u of cloud.users) upsertCloudUser(u);
+        }
+
+        const cloudLedger: CoinLedgerEntry[] = Array.isArray(cloud.coinLedger)
+          ? cloud.coinLedger.map((entry) => ({
+              id: `cloud-${entry.id}`,
+              txKey: entry.txKey,
+              userKey: `id:${entry.tgId}`,
+              telegramId: String(entry.tgId),
+              username: nextWallets[`id:${entry.tgId}`]?.username || String(entry.tgId),
+              delta: entry.delta,
+              balanceBefore: entry.balanceBefore,
+              balanceAfter: entry.balanceAfter,
+              kind: entry.kind,
+              refId: entry.refId,
+              note: entry.note,
+              createdAt: entry.createdAt ? String(entry.createdAt) : new Date().toISOString(),
+            }))
+          : prev.ledger;
+
+        return {
+          wallets: nextWallets,
+          ledger: cloudLedger.length > 0 ? cloudLedger : prev.ledger,
+        };
+      });
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [rawUserProfile.telegramId]);
 
   // Check Telegram initDataUnsafe after mount (with brief retry for slow Android WebViews)
   useEffect(() => {
@@ -270,7 +472,7 @@ export function useStoreData() {
       if (!hasRealTelegramUser(rawTgUser)) return false;
       const tgUser = extractTelegramUser(rawTgUser);
       setHasTelegramAuth(true);
-      setUserProfile((prev) => {
+      setRawUserProfile((prev) => {
         const next: UserProfile = {
           ...prev,
           telegramId: tgUser.telegramId ?? prev.telegramId,
@@ -323,45 +525,40 @@ export function useStoreData() {
     safeSetItem('tg_store_owner', String(ownerMode));
   }, [ownerMode]);
 
-  // Strip base64 images from localStorage JSON so serialization stays instant & under 50KB
+  // Dual-persist Wallet DB + Ledger into localStorage AND IndexedDB so coins never mix or vanish
+  useEffect(() => {
+    safeSetItem(WALLET_STORAGE_KEY, JSON.stringify(walletDb));
+    void saveWalletDbSnapshot(walletDb);
+  }, [walletDb]);
+
+  // Strip base64 images and never store stale balanceCoins inside shared profile blob
   useEffect(() => {
     const compact: UserProfile = {
-      ...userProfile,
-      wallpaperImageUrl: stripDataUrlForStorage(userProfile.wallpaperImageUrl),
-      loginBgImageUrl: stripDataUrlForStorage(userProfile.loginBgImageUrl),
-      storeLogoImageUrl: stripDataUrlForStorage(userProfile.storeLogoImageUrl),
+      ...rawUserProfile,
+      balanceCoins: 0,
+      wallpaperImageUrl: stripDataUrlForStorage(rawUserProfile.wallpaperImageUrl),
+      loginBgImageUrl: stripDataUrlForStorage(rawUserProfile.loginBgImageUrl),
+      storeLogoImageUrl: stripDataUrlForStorage(rawUserProfile.storeLogoImageUrl),
     };
     safeSetItem('tg_store_user_profile', JSON.stringify(compact));
-  }, [userProfile]);
+  }, [rawUserProfile]);
 
   const updateUserProfile = useCallback((updated: Partial<UserProfile>) => {
-    setUserProfile((prev) => ({ ...prev, ...updated }));
+    setRawUserProfile((prev) => ({ ...prev, ...updated }));
 
     if ('wallpaperImageUrl' in updated) {
       const val = updated.wallpaperImageUrl ?? '';
-      if (!val || val.startsWith('data:')) {
-        void saveMediaImage('wallpaper', val);
-      } else {
-        void saveMediaImage('wallpaper', '');
-      }
+      void saveMediaImage('wallpaper', val && val.startsWith('data:') ? val : '');
     }
 
     if ('loginBgImageUrl' in updated) {
       const val = updated.loginBgImageUrl ?? '';
-      if (!val || val.startsWith('data:')) {
-        void saveMediaImage('login_bg', val);
-      } else {
-        void saveMediaImage('login_bg', '');
-      }
+      void saveMediaImage('login_bg', val && val.startsWith('data:') ? val : '');
     }
 
     if ('storeLogoImageUrl' in updated) {
       const val = updated.storeLogoImageUrl ?? '';
-      if (!val || val.startsWith('data:')) {
-        void saveMediaImage('shop_logo', val);
-      } else {
-        void saveMediaImage('shop_logo', '');
-      }
+      void saveMediaImage('shop_logo', val && val.startsWith('data:') ? val : '');
     }
   }, []);
 
@@ -370,33 +567,80 @@ export function useStoreData() {
     safeSetItem('tg_store_glass_settings', JSON.stringify(next));
   }, []);
 
-  const addCoins = useCallback((coins: number) => {
-    setUserProfile((prev) => ({
-      ...prev,
-      balanceCoins: applyCoinDelta(prev.balanceCoins, coins),
-    }));
-  }, []);
+  const addCoins = useCallback(
+    (coins: number, targetUser?: WalletUserIdentity, customTxKey?: string) => {
+      const safeCoins = Math.round(Number(coins) || 0);
+      if (safeCoins <= 0) return;
+
+      const target: WalletUserIdentity = targetUser ?? {
+        telegramId: rawUserProfile.telegramId,
+        username: rawUserProfile.username,
+        fullName: rawUserProfile.fullName,
+      };
+      const txKey = customTxKey || `credit:${target.telegramId || target.username}:${Date.now()}`;
+      const res = applyAtomicCoinTransaction(walletDbRef.current, {
+        target,
+        delta: safeCoins,
+        txKey,
+        kind: 'owner_adjust',
+        note: 'Direct coin credit',
+      });
+      if (res.ok && !res.duplicate) {
+        walletDbRef.current = res.state;
+        setWalletDb(res.state);
+      }
+    },
+    [rawUserProfile.fullName, rawUserProfile.telegramId, rawUserProfile.username]
+  );
 
   const adjustCoins = useCallback(
-    (delta: number) => {
+    (delta: number, targetUser?: WalletUserIdentity, customTxKey?: string) => {
       const safeDelta = Number.isFinite(delta) ? Math.round(delta) : 0;
       if (safeDelta === 0) return;
 
-      const tgId = userProfile.telegramId || '';
-      const username = userProfile.username || tgId || 'user';
+      const target: WalletUserIdentity =
+        targetUser && (targetUser.telegramId || targetUser.username)
+          ? targetUser
+          : {
+              telegramId: rawUserProfile.telegramId,
+              username: rawUserProfile.username,
+              fullName: rawUserProfile.fullName,
+            };
+
+      const tgId = String(target.telegramId ?? '').trim();
+      const cleanUser = String(target.username ?? '').replace(/^@+/, '').trim() || tgId || 'user';
       const isCredit = safeDelta > 0;
       const absCoins = Math.abs(safeDelta);
+      const orderNumber = `${isCredit ? 'COIN' : 'ADJ'}-${Math.floor(10000 + Math.random() * 90000)}`;
+      const txKey =
+        customTxKey || `owner:${tgId || cleanUser}:${orderNumber}:${Date.now()}`;
+
+      const txResult = applyAtomicCoinTransaction(walletDbRef.current, {
+        target: { telegramId: tgId, username: cleanUser, fullName: target.fullName },
+        delta: safeDelta,
+        txKey,
+        kind: 'owner_adjust',
+        refId: orderNumber,
+        allowNegative: true,
+        note: isCredit ? 'Owner Added' : 'Owner Deducted',
+      });
+
+      if (!txResult.ok || txResult.duplicate) return;
+
+      walletDbRef.current = txResult.state;
+      setWalletDb(txResult.state);
+
       const usdValue = isCredit ? coinsToEstimatedUsd(absCoins) : 0;
       const coinOrder: OrderRecord = {
         id: `ord-coin-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-        orderNumber: `${isCredit ? 'COIN' : 'ADJ'}-${Math.floor(10000 + Math.random() * 90000)}`,
+        orderNumber,
         productName: isCredit
           ? `+${absCoins} Coins (Owner Added)`
           : `-${absCoins} Coins (Owner Deducted)`,
         category: 'coin-owner',
-        buyerTelegramUsername: username,
+        buyerTelegramUsername: cleanUser,
         buyerTelegramId: tgId,
-        targetUsernameOrNumber: `@${username}`,
+        targetUsernameOrNumber: `@${cleanUser}`,
         amountUsd: usdValue,
         amountTon: 0,
         amountCoins: absCoins,
@@ -413,27 +657,50 @@ export function useStoreData() {
       setStats((prev) =>
         computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
       );
-      setUserProfile((prev) => ({
-        ...prev,
-        balanceCoins: applyCoinDelta(prev.balanceCoins, safeDelta),
-      }));
+
+      if (hasTgCloudServerless() && /^\d+$/.test(tgId)) {
+        void callTgCloudEndpoint('ownerAction', {
+          action: 'adjust_coins',
+          targetTgId: Number(tgId),
+          delta: safeDelta,
+          txKey,
+        });
+      }
     },
-    [orders, products.length, userProfile.telegramId, userProfile.username]
+    [orders, products.length, rawUserProfile.fullName, rawUserProfile.telegramId, rawUserProfile.username]
   );
 
   const deductCoins = useCallback(
-    (coins: number): boolean => {
-      if (userProfile.balanceCoins < coins) return false;
-      setUserProfile((prev) => ({
-        ...prev,
-        balanceCoins: Math.max(0, prev.balanceCoins - coins),
-      }));
+    (coins: number, customTxKey?: string, refId?: string): boolean => {
+      const safeCoins = Math.round(Number(coins) || 0);
+      if (safeCoins <= 0) return false;
+
+      const target: WalletUserIdentity = {
+        telegramId: rawUserProfile.telegramId,
+        username: rawUserProfile.username,
+        fullName: rawUserProfile.fullName,
+      };
+      const txKey =
+        customTxKey || `purchase:${target.telegramId || target.username}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
+
+      const res = applyAtomicCoinTransaction(walletDbRef.current, {
+        target,
+        delta: -safeCoins,
+        txKey,
+        kind: 'purchase',
+        refId: refId || '',
+        note: 'Store purchase',
+      });
+      if (!res.ok) return false;
+      if (!res.duplicate) {
+        walletDbRef.current = res.state;
+        setWalletDb(res.state);
+      }
       return true;
     },
-    [userProfile.balanceCoins]
+    [rawUserProfile.fullName, rawUserProfile.telegramId, rawUserProfile.username]
   );
 
-  // Coin top-up requests queue (Buyer submits pending -> Owner approves -> Coins credited & logged in Orders/Stats)
   const submitTopupRequest = useCallback((input: CreateTopupInput): TopupRequest => {
     const req = createPendingTopupRequest(input);
     setTopupRequests((prev) => [req, ...prev]);
@@ -447,34 +714,52 @@ export function useStoreData() {
       );
       if (!target) return false;
 
-      const usdValue = coinsToEstimatedUsd(target.coins);
-      const topupOrder: OrderRecord = {
-        id: `ord-topup-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-        orderNumber: target.requestNumber,
-        productName: `+${target.coins} Coins (${target.provider.toUpperCase()})`,
-        category: 'coin-topup',
-        buyerTelegramUsername: target.buyerTelegramUsername,
-        buyerTelegramId: target.buyerTelegramId,
-        targetUsernameOrNumber: `@${target.buyerTelegramUsername} (${target.priceKyat.toLocaleString()} Ks)`,
-        amountUsd: usdValue,
-        amountTon: 0,
-        amountCoins: target.coins,
-        paymentMethod: 'coin',
-        status: 'completed',
-        createdAt: new Date().toISOString(),
-        notes: `Ref: ${target.transactionRef}`,
-      };
+      // Credit ONLY the target buyer's isolated wallet using idempotent key
+      const txResult = applyAtomicCoinTransaction(walletDbRef.current, {
+        target: {
+          telegramId: target.buyerTelegramId,
+          username: target.buyerTelegramUsername,
+          fullName: target.buyerFullName,
+        },
+        delta: target.coins,
+        txKey: `topup:${target.id}`,
+        kind: 'topup_approve',
+        refId: target.requestNumber,
+        note: `${target.provider} Ref: ${target.transactionRef}`,
+      });
 
-      const nextOrders = [topupOrder, ...orders];
+      if (!txResult.ok) return false;
+
+      walletDbRef.current = txResult.state;
+      setWalletDb(txResult.state);
+
+      if (!txResult.duplicate) {
+        const usdValue = coinsToEstimatedUsd(target.coins);
+        const topupOrder: OrderRecord = {
+          id: `ord-topup-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+          orderNumber: target.requestNumber,
+          productName: `+${target.coins} Coins (${target.provider.toUpperCase()})`,
+          category: 'coin-topup',
+          buyerTelegramUsername: target.buyerTelegramUsername,
+          buyerTelegramId: target.buyerTelegramId,
+          targetUsernameOrNumber: `@${target.buyerTelegramUsername} (${target.priceKyat.toLocaleString()} Ks)`,
+          amountUsd: usdValue,
+          amountTon: 0,
+          amountCoins: target.coins,
+          paymentMethod: 'coin',
+          status: 'completed',
+          createdAt: new Date().toISOString(),
+          notes: `Ref: ${target.transactionRef}`,
+        };
+
+        const nextOrders = [topupOrder, ...orders];
+        setOrders(nextOrders);
+        setStats((prev) =>
+          computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
+        );
+      }
+
       setTopupRequests((prev) => approveTopupInList(prev, requestId).updatedRequests);
-      setOrders(nextOrders);
-      setStats((prev) =>
-        computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
-      );
-      setUserProfile((prev) => ({
-        ...prev,
-        balanceCoins: applyCoinDelta(prev.balanceCoins, target.coins),
-      }));
       return true;
     },
     [topupRequests, orders, products.length]
@@ -486,20 +771,33 @@ export function useStoreData() {
 
   const banUser = useCallback(
     (input: { telegramId?: string; username?: string; fullName?: string; reason?: string }) => {
-      setUserProfile((prev) => ({
+      setRawUserProfile((prev) => ({
         ...prev,
         bannedUsers: addBannedUser(prev.bannedUsers, input),
       }));
+      if (hasTgCloudServerless() && input.telegramId && /^\d+$/.test(input.telegramId.trim())) {
+        void callTgCloudEndpoint('ownerAction', {
+          action: 'ban_user',
+          targetTgId: Number(input.telegramId.trim()),
+          reason: input.reason || '',
+        });
+      }
     },
     []
   );
 
   const unbanUser = useCallback(
     (target: { id?: string; telegramId?: string; username?: string }) => {
-      setUserProfile((prev) => ({
+      setRawUserProfile((prev) => ({
         ...prev,
         bannedUsers: removeBannedUser(prev.bannedUsers, target),
       }));
+      if (hasTgCloudServerless() && target.telegramId && /^\d+$/.test(target.telegramId.trim())) {
+        void callTgCloudEndpoint('ownerAction', {
+          action: 'unban_user',
+          targetTgId: Number(target.telegramId.trim()),
+        });
+      }
     },
     []
   );
@@ -559,11 +857,14 @@ export function useStoreData() {
 
   const exportBackupJson = useCallback(() => {
     return JSON.stringify(
-      buildStoreBackup({ products, orders, topupRequests, stats, userProfile }),
+      {
+        ...buildStoreBackup({ products, orders, topupRequests, stats, userProfile }),
+        walletDb,
+      },
       null,
       2
     );
-  }, [products, orders, topupRequests, stats, userProfile]);
+  }, [products, orders, topupRequests, stats, userProfile, walletDb]);
 
   const importBackupJson = useCallback((rawJson: string): boolean => {
     const parsed = parseStoreBackup(rawJson);
@@ -572,16 +873,35 @@ export function useStoreData() {
     setOrders(parsed.orders);
     setTopupRequests(parsed.topupRequests);
     setStats(parsed.stats);
-    setUserProfile((prev) => ({
+    setRawUserProfile((prev) => ({
       ...prev,
       ...parsed.userProfile,
-      // Preserve locally loaded IndexedDB images unless backup carries a URL
       wallpaperImageUrl: parsed.userProfile.wallpaperImageUrl || prev.wallpaperImageUrl,
       loginBgImageUrl: parsed.userProfile.loginBgImageUrl || prev.loginBgImageUrl,
       storeLogoImageUrl: parsed.userProfile.storeLogoImageUrl || prev.storeLogoImageUrl,
     }));
+
+    try {
+      const fullObj = JSON.parse(rawJson) as { walletDb?: WalletDbState };
+      if (fullObj?.walletDb?.wallets) {
+        setWalletDb({
+          wallets: fullObj.walletDb.wallets,
+          ledger: Array.isArray(fullObj.walletDb.ledger) ? fullObj.walletDb.ledger : [],
+        });
+      }
+    } catch {
+      /* optional walletDb block */
+    }
     return true;
   }, []);
+
+  const userWallets = useMemo<UserWalletRecord[]>(
+    () =>
+      Object.values(walletDb.wallets).sort(
+        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      ),
+    [walletDb.wallets]
+  );
 
   return {
     products,
@@ -594,6 +914,8 @@ export function useStoreData() {
     ownerMode,
     setOwnerMode,
     userProfile,
+    userWallets,
+    coinLedger: walletDb.ledger,
     updateUserProfile,
     addCoins,
     adjustCoins,
