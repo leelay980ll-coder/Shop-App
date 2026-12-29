@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import {
+  Ban,
   ChevronRight,
   Coins,
   Crown,
@@ -11,10 +12,12 @@ import {
   Lock,
   LogOut,
   Search,
+  Send,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
   User,
+  Users,
 } from 'lucide-react';
 import { useStoreData } from './hooks/useStoreData';
 import { CheckoutModal } from './components/CheckoutModal';
@@ -28,7 +31,12 @@ import { UserAvatar } from './components/UserAvatar';
 import { LoginPage } from './components/LoginPage';
 import { ShopLogo } from './components/ShopLogo';
 import { getTranslations } from './utils/i18n';
-import { getEffectiveStoreCategories, resolveLocalizedLabel } from './utils/storeConfig';
+import {
+  getEffectiveStoreCategories,
+  isUserBanned,
+  normalizeSupportLink,
+  resolveLocalizedLabel,
+} from './utils/storeConfig';
 import type { TelegramWebAppUser } from './utils/telegramUser';
 import type { AppLanguage, ProductItem } from './types';
 
@@ -85,6 +93,8 @@ export default function App() {
     submitTopupRequest,
     approveTopupRequest,
     rejectTopupRequest,
+    banUser,
+    unbanUser,
     addOrder,
     updateOrderStatus,
     addProduct,
@@ -125,8 +135,9 @@ export default function App() {
   const [checkoutProduct, setCheckoutProduct] = useState<ProductItem | null>(null);
   const [topupModalOpen, setTopupModalOpen] = useState(false);
 
-  // Profile edit modal state
+  // Profile edit & support chooser modal state
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [supportSheetOpen, setSupportSheetOpen] = useState(false);
   const [editUsername, setEditUsername] = useState(userProfile.username);
   const [editFullName, setEditFullName] = useState(userProfile.fullName);
   const [editPhone, setEditPhone] = useState(userProfile.phone);
@@ -161,9 +172,6 @@ export default function App() {
       try {
         tg.ready();
         tg.expand();
-        if (tg.isVersionAtLeast?.('7.7')) {
-          tg.disableVerticalSwipes?.();
-        }
         if (tg.isVersionAtLeast?.('8.0')) {
           tg.lockOrientation?.();
         }
@@ -201,13 +209,19 @@ export default function App() {
     if (!backBtn || !tg?.isVersionAtLeast?.('6.1')) return;
 
     const anyModalOpen =
-      Boolean(checkoutProduct) || topupModalOpen || editModalOpen || ownerModalOpen || pinPromptOpen;
+      Boolean(checkoutProduct) ||
+      topupModalOpen ||
+      editModalOpen ||
+      supportSheetOpen ||
+      ownerModalOpen ||
+      pinPromptOpen;
     const shouldShow = anyModalOpen || screenMode === 'tuner' || currentTab !== 'store';
 
     const handleBack = () => {
       if (checkoutProduct) setCheckoutProduct(null);
       else if (topupModalOpen) setTopupModalOpen(false);
       else if (editModalOpen) setEditModalOpen(false);
+      else if (supportSheetOpen) setSupportSheetOpen(false);
       else if (pinPromptOpen) setPinPromptOpen(false);
       else if (ownerModalOpen) setOwnerModalOpen(false);
       else if (screenMode === 'tuner') setScreenMode('store');
@@ -232,7 +246,7 @@ export default function App() {
         /* ignore */
       }
     };
-  }, [checkoutProduct, topupModalOpen, editModalOpen, ownerModalOpen, pinPromptOpen, screenMode, currentTab]);
+  }, [checkoutProduct, topupModalOpen, editModalOpen, supportSheetOpen, ownerModalOpen, pinPromptOpen, screenMode, currentTab]);
 
   const triggerHaptic = useCallback((style: 'light' | 'medium' | 'heavy' = 'light') => {
     try {
@@ -318,16 +332,41 @@ export default function App() {
     setEditModalOpen(false);
   };
 
+  const openTelegramTarget = (rawLink: string) => {
+    const link = normalizeSupportLink(rawLink);
+    if (!link) return;
+    const tg = window.Telegram?.WebApp;
+    const isTgUrl = /^https:\/\/(t\.me|telegram\.me)\//i.test(link);
+    try {
+      if (tg && typeof tg.openTelegramLink === 'function' && isTgUrl) {
+        tg.openTelegramLink(link);
+        return;
+      }
+      if (tg && typeof tg.openLink === 'function') {
+        tg.openLink(link);
+        return;
+      }
+    } catch {
+      /* fall through to browser navigation */
+    }
+    window.open(link, '_blank', 'noopener,noreferrer');
+  };
+
+  const resolvedChannelLink = normalizeSupportLink(
+    userProfile.supportLink || 'https://t.me/myanmar_telegram_store'
+  );
+  const resolvedGroupLink = normalizeSupportLink(userProfile.supportGroupLink);
+
   const handleOpenSupport = () => {
     triggerHaptic('light');
-    const link = userProfile.supportLink || 'https://t.me/myanmar_telegram_store';
-    const tg = window.Telegram?.WebApp;
-    if (tg && typeof tg.openTelegramLink === 'function' && link.startsWith('https://t.me/')) {
-      tg.openTelegramLink(link);
-    } else if (tg && typeof tg.openLink === 'function') {
-      tg.openLink(link);
-    } else {
-      window.open(link, '_blank', 'noopener,noreferrer');
+    if (resolvedChannelLink && resolvedGroupLink) {
+      setSupportSheetOpen(true);
+      return;
+    }
+    if (resolvedChannelLink) {
+      openTelegramTarget(resolvedChannelLink);
+    } else if (resolvedGroupLink) {
+      openTelegramTarget(resolvedGroupLink);
     }
   };
 
@@ -372,6 +411,110 @@ export default function App() {
         onChangeLanguage={handleChangeLanguage}
         onEnterStore={handleEnterStore}
       />
+    );
+  }
+
+  const activeBan = isUserBanned(userProfile, userProfile.bannedUsers);
+  if (activeBan && !ownerMode) {
+    return (
+      <div
+        data-testid="banned-user-screen"
+        className="relative flex min-h-screen flex-col items-center justify-center overflow-x-clip bg-[#060914] px-4 py-8 text-slate-100"
+      >
+        <AppWallpaper
+          preset={userProfile.loginBgPreset || userProfile.wallpaperPreset}
+          customImageUrl={userProfile.loginBgImageUrl || userProfile.wallpaperImageUrl}
+        />
+        <div className="relative z-10 w-full max-w-sm rounded-[32px] clear-glass-sheet p-6 text-center space-y-4">
+          <button
+            type="button"
+            onClick={handleSecretOwnerTrigger}
+            aria-label="Account status"
+            className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-rose-500/20 text-rose-400 ring-1 ring-rose-500/40 cursor-pointer"
+          >
+            <Ban className="h-8 w-8" />
+          </button>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-extrabold text-white">
+              {lang === 'en' ? 'Account Suspended' : 'အကောင့် ယာယီပိတ်ထားပါသည်'}
+            </h1>
+            <p className="text-xs leading-relaxed text-slate-300">
+              {lang === 'en'
+                ? 'Your Telegram account has been banned from this store by the owner.'
+                : 'သင့် Telegram အကောင့်ကို စတိုးပိုင်ရှင်မှ ဝင်ရောက်ခွင့် ပိတ်ထားပါသည် (Banned)။'}
+            </p>
+            {activeBan.reason && (
+              <p className="rounded-xl bg-rose-500/15 px-3 py-2 text-xs text-rose-200 ring-1 ring-rose-500/30">
+                {lang === 'en' ? 'Reason: ' : 'အကြောင်းပြချက်: '}
+                {activeBan.reason}
+              </p>
+            )}
+            <p className="font-mono text-[11px] text-slate-400">
+              @{userProfile.username} · ID: {userProfile.telegramId}
+            </p>
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <button
+              type="button"
+              onClick={handleOpenSupport}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-cyan-500 py-3 text-xs font-bold text-slate-950 hover:bg-cyan-400 cursor-pointer active:scale-95"
+            >
+              <HelpCircle className="h-4 w-4" />
+              <span>{t.supportLabel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogoutToLogin}
+              className="w-full rounded-2xl clear-glass-control py-2.5 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+            >
+              {t.logoutToLoginBtn}
+            </button>
+          </div>
+        </div>
+
+        {/* Support Channel/Group chooser & Owner PIN rescue */}
+        {supportSheetOpen && (
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true">
+            <button type="button" aria-label={t.closeAria} onClick={() => setSupportSheetOpen(false)} className="fixed inset-0 bg-black/75 backdrop-blur-md cursor-pointer" />
+            <div className="relative z-10 w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl clear-glass-sheet p-6 text-slate-100 space-y-2.5">
+              {resolvedChannelLink && (
+                <button type="button" onClick={() => { setSupportSheetOpen(false); openTelegramTarget(resolvedChannelLink); }} className="flex w-full items-center justify-between rounded-2xl bg-cyan-500/20 px-4 py-3 text-sm font-bold text-cyan-100 cursor-pointer">
+                  <span>{lang === 'en' ? 'Open Telegram Channel' : 'Telegram Channel ဖွင့်မည်'}</span>
+                  <ExternalLink className="h-4 w-4" />
+                </button>
+              )}
+              {resolvedGroupLink && (
+                <button type="button" onClick={() => { setSupportSheetOpen(false); openTelegramTarget(resolvedGroupLink); }} className="flex w-full items-center justify-between rounded-2xl bg-indigo-500/20 px-4 py-3 text-sm font-bold text-indigo-100 cursor-pointer">
+                  <span>{lang === 'en' ? 'Open Telegram Group' : 'Telegram Group ဖွင့်မည်'}</span>
+                  <ExternalLink className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {pinPromptOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+            <button type="button" aria-label={t.closeAria} onClick={() => setPinPromptOpen(false)} className="fixed inset-0 bg-black/75 backdrop-blur-md cursor-pointer" />
+            <div className="relative z-10 w-full max-w-sm rounded-3xl clear-glass-sheet p-6 text-slate-100 shadow-2xl">
+              <form onSubmit={handleVerifyPin} className="space-y-4">
+                <p className="text-center text-sm font-bold text-white">{t.pinTitle}</p>
+                <input
+                  type="password"
+                  maxLength={6}
+                  value={ownerPinInput}
+                  onChange={(e) => { setOwnerPinInput(e.target.value); setPinError(false); }}
+                  placeholder={t.pinPlaceholder}
+                  autoFocus
+                  className="w-full rounded-2xl border border-white/15 bg-slate-950 px-4 py-3 text-center font-mono text-lg tracking-widest text-white"
+                />
+                {pinError && <p className="text-center text-xs text-rose-400">{t.pinError}</p>}
+                <button type="submit" className="w-full rounded-2xl bg-cyan-500 py-3 text-xs font-bold text-slate-950">{t.confirmBtn}</button>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -981,6 +1124,75 @@ export default function App() {
         </div>
       )}
 
+      {/* Support Channel & Group Quick-Open Sheet (shown when both are configured) */}
+      {supportSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="support-links-sheet"
+        >
+          <button
+            type="button"
+            aria-label={t.closeAria}
+            onClick={() => setSupportSheetOpen(false)}
+            className="fixed inset-0 bg-black/75 backdrop-blur-md cursor-pointer"
+          />
+          <div className="relative z-10 w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl clear-glass-sheet p-6 text-slate-100 shadow-2xl space-y-3">
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <HelpCircle className="h-5 w-5 text-cyan-300" />
+              <span>{t.supportLabel}</span>
+            </h3>
+            <p className="text-xs text-slate-300">
+              {lang === 'en'
+                ? 'Choose Channel or Group to open inside Telegram.'
+                : 'Telegram ထဲမှာ ဖွင့်လိုတဲ့ Channel သို့မဟုတ် Group ကို ရွေးပါ။'}
+            </p>
+            <div className="space-y-2.5 pt-1">
+              {resolvedChannelLink && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSupportSheetOpen(false);
+                    openTelegramTarget(resolvedChannelLink);
+                  }}
+                  className="flex w-full items-center justify-between rounded-2xl bg-cyan-500/20 px-4 py-3.5 text-left text-sm font-bold text-cyan-100 ring-1 ring-cyan-400/35 hover:bg-cyan-500/30 cursor-pointer active:scale-[0.98] transition-transform"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Send className="h-4 w-4 text-cyan-300" />
+                    <span>{lang === 'en' ? 'Open Telegram Channel' : 'Telegram Channel ဖွင့်မည်'}</span>
+                  </span>
+                  <ExternalLink className="h-4 w-4 text-cyan-300" />
+                </button>
+              )}
+              {resolvedGroupLink && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSupportSheetOpen(false);
+                    openTelegramTarget(resolvedGroupLink);
+                  }}
+                  className="flex w-full items-center justify-between rounded-2xl bg-indigo-500/20 px-4 py-3.5 text-left text-sm font-bold text-indigo-100 ring-1 ring-indigo-400/35 hover:bg-indigo-500/30 cursor-pointer active:scale-[0.98] transition-transform"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Users className="h-4 w-4 text-indigo-300" />
+                    <span>{lang === 'en' ? 'Open Telegram Group' : 'Telegram Group ဖွင့်မည်'}</span>
+                  </span>
+                  <ExternalLink className="h-4 w-4 text-indigo-300" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSupportSheetOpen(false)}
+              className="w-full rounded-2xl clear-glass-control py-2.5 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+            >
+              {t.cancelBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Owner Dashboard Modal (Strictly hidden from buyers; opened via 5 taps on logo + PIN 7777) */}
       {ownerModalOpen && (
         <OwnerDashboard
@@ -996,6 +1208,8 @@ export default function App() {
           onApproveTopup={approveTopupRequest}
           onRejectTopup={rejectTopupRequest}
           onAdjustCoins={adjustCoins}
+          onBanUser={banUser}
+          onUnbanUser={unbanUser}
           onAddProduct={addProduct}
           onDeleteProduct={deleteProduct}
           onUpdateUserProfile={updateUserProfile}

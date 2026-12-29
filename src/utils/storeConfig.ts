@@ -1,4 +1,14 @@
-import type { AppLanguage, StoreCategoryItem, StoreStats, TopStatItem } from '../types';
+import {
+  COIN_PACKAGES,
+  type AppLanguage,
+  type BannedUserRecord,
+  type CoinTopupPackage,
+  type OrderRecord,
+  type PaymentAccountItem,
+  type StoreCategoryItem,
+  type StoreStats,
+  type TopStatItem,
+} from '../types';
 
 export const DEFAULT_OWNER_STATS_ITEMS: TopStatItem[] = [
   {
@@ -90,9 +100,167 @@ export function getEffectiveOwnerStats(saved?: TopStatItem[]): TopStatItem[] {
   return DEFAULT_OWNER_STATS_ITEMS;
 }
 
+export const DEFAULT_PAYMENT_ACCOUNTS: PaymentAccountItem[] = [
+  {
+    id: 'kpay',
+    providerName: 'KBZ Pay',
+    accountNumber: '09971234567',
+    accountName: 'Kyaw Zin Win',
+  },
+  {
+    id: 'wave',
+    providerName: 'Wave Pay',
+    accountNumber: '09798765432',
+    accountName: 'Kyaw Zin Win',
+  },
+];
+
 export function getEffectiveStoreCategories(saved?: StoreCategoryItem[]): StoreCategoryItem[] {
   if (Array.isArray(saved) && saved.length > 0) {
     return saved;
   }
   return DEFAULT_STORE_CATEGORIES;
+}
+
+export function getEffectivePaymentAccounts(saved?: PaymentAccountItem[]): PaymentAccountItem[] {
+  if (Array.isArray(saved) && saved.length > 0) {
+    return saved;
+  }
+  return DEFAULT_PAYMENT_ACCOUNTS;
+}
+
+export function formatPaymentAccountDisplay(account: PaymentAccountItem): string {
+  const num = (account.accountNumber ?? '').trim();
+  const holder = (account.accountName ?? '').trim();
+  if (num && holder) return `${num} (${holder})`;
+  return num || holder || '—';
+}
+
+export function resolvePaymentProviderLabel(
+  providerId: string,
+  accounts: PaymentAccountItem[]
+): string {
+  const found = accounts.find((acc) => acc.id === providerId);
+  if (found) return found.providerName;
+  if (providerId === 'kpay') return 'KBZ Pay';
+  if (providerId === 'wave') return 'Wave Pay';
+  return providerId.toUpperCase();
+}
+
+/**
+ * Normalizes Telegram channel/group links so @username, t.me/..., and https://... all work.
+ */
+export function normalizeSupportLink(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('@')) {
+    const handle = trimmed.replace(/^@+/, '').trim();
+    return handle ? `https://t.me/${handle}` : '';
+  }
+  if (/^(t\.me|telegram\.me)\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export function getEffectiveCoinPackages(saved?: CoinTopupPackage[]): CoinTopupPackage[] {
+  if (Array.isArray(saved) && saved.length > 0) {
+    return saved;
+  }
+  return COIN_PACKAGES;
+}
+
+export function coinsToEstimatedUsd(coins: number): number {
+  const safe = Number.isFinite(coins) ? Math.max(0, coins) : 0;
+  return Number((safe * 0.05).toFixed(2));
+}
+
+export function computeCompletedRate(orders: OrderRecord[], fallbackRate = 98.2): number {
+  if (!Array.isArray(orders) || orders.length === 0) return fallbackRate;
+  const completedCount = orders.filter((o) => o.status === 'completed').length;
+  const rate = (completedCount / orders.length) * 100;
+  return Number(rate.toFixed(1));
+}
+
+export function computeUpdatedStatsAfterOrder(
+  prevStats: StoreStats,
+  orders: OrderRecord[],
+  addedRevenueUsd: number,
+  productCount: number
+): StoreStats {
+  return {
+    totalRevenueUsd: Number((Math.max(0, prevStats.totalRevenueUsd + addedRevenueUsd)).toFixed(2)),
+    totalOrders: Math.max(0, prevStats.totalOrders + 1),
+    activeProducts: Math.max(0, productCount),
+    completedRate: computeCompletedRate(orders, prevStats.completedRate),
+  };
+}
+
+export function normalizeTgHandle(raw?: string | null): string {
+  return (raw ?? '').replace(/^@+/, '').trim().toLowerCase();
+}
+
+export function isUserBanned(
+  profile: { telegramId?: string; username?: string },
+  bannedUsers?: BannedUserRecord[]
+): BannedUserRecord | null {
+  if (!Array.isArray(bannedUsers) || bannedUsers.length === 0) return null;
+  const tgId = (profile.telegramId ?? '').trim();
+  const handle = normalizeTgHandle(profile.username);
+  for (const entry of bannedUsers) {
+    const entryId = (entry.telegramId ?? '').trim();
+    const entryHandle = normalizeTgHandle(entry.username);
+    if (tgId && entryId && tgId === entryId) return entry;
+    if (handle && entryHandle && handle === entryHandle) return entry;
+  }
+  return null;
+}
+
+export function addBannedUser(
+  list: BannedUserRecord[] | undefined,
+  input: { telegramId?: string; username?: string; fullName?: string; reason?: string }
+): BannedUserRecord[] {
+  const current = Array.isArray(list) ? list : [];
+  const telegramId = (input.telegramId ?? '').trim() || undefined;
+  const username = (input.username ?? '').replace(/^@+/, '').trim() || undefined;
+  if (!telegramId && !username) return current;
+
+  const already = isUserBanned({ telegramId, username }, current);
+  if (already) return current;
+
+  const entry: BannedUserRecord = {
+    id: `ban-${Date.now().toString(36)}-${Math.floor(100 + Math.random() * 900)}`,
+    telegramId,
+    username,
+    fullName: (input.fullName ?? '').trim() || undefined,
+    reason: (input.reason ?? '').trim() || undefined,
+    bannedAt: new Date().toISOString(),
+  };
+  return [entry, ...current];
+}
+
+export function removeBannedUser(
+  list: BannedUserRecord[] | undefined,
+  target: { id?: string; telegramId?: string; username?: string }
+): BannedUserRecord[] {
+  const current = Array.isArray(list) ? list : [];
+  const tgId = (target.telegramId ?? '').trim();
+  const handle = normalizeTgHandle(target.username);
+  return current.filter((entry) => {
+    if (target.id && entry.id === target.id) return false;
+    const entryId = (entry.telegramId ?? '').trim();
+    const entryHandle = normalizeTgHandle(entry.username);
+    if (tgId && entryId && tgId === entryId) return false;
+    if (handle && entryHandle && handle === entryHandle) return false;
+    return true;
+  });
 }

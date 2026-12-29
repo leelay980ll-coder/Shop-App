@@ -4,6 +4,7 @@ import { AppWallpaper } from './AppWallpaper';
 import { UserAvatar } from './UserAvatar';
 import { ShopLogo } from './ShopLogo';
 import { getTranslations } from '../utils/i18n';
+import { normalizeSupportLink } from '../utils/storeConfig';
 import type { AppLanguage, UserProfile, WallpaperPreset } from '../types';
 
 interface LoginPageProps {
@@ -59,10 +60,8 @@ export function LoginPage({
       ? userProfile.loginBgImageUrl || userProfile.wallpaperImageUrl
       : '';
 
-  const supportBotLink =
-    userProfile.supportLink && userProfile.supportLink.startsWith('https://t.me/')
-      ? userProfile.supportLink
-      : '';
+  const normalizedSupport = normalizeSupportLink(userProfile.supportLink);
+  const supportBotLink = normalizedSupport.startsWith('https://t.me/') ? normalizedSupport : '';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,7 +75,7 @@ export function LoginPage({
       data-lang={lang}
       data-tg-auth={hasTelegramAuth}
       data-ready={isReady}
-      className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#060914] px-4 py-8 text-slate-100"
+      className="relative flex min-h-screen flex-col items-center justify-center overflow-x-clip overflow-y-auto bg-[#060914] px-4 py-8 text-slate-100"
     >
       {/* Owner-customizable Login Page background (zero slow blur layers) */}
       <AppWallpaper preset={bgPreset} customImageUrl={bgImageUrl} />

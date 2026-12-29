@@ -12,18 +12,10 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   background-color: #050b14;
   color: #f8fafc;
-  overflow-x: hidden;
+  overflow-x: clip;
+  -webkit-overflow-scrolling: touch;
   -webkit-tap-highlight-color: transparent;
   -webkit-font-smoothing: antialiased;
-  -webkit-touch-callout: none;
-  -webkit-user-select: none;
-  user-select: none;
-  overscroll-behavior-y: none;
-}
-
-*,
-*::before,
-*::after {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
@@ -39,6 +31,7 @@ textarea,
 
 img {
   -webkit-user-drag: none;
+  -webkit-touch-callout: none;
   pointer-events: auto;
 }
 

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  Ban,
   Bot,
   CheckCircle2,
   Coins,
@@ -12,10 +13,14 @@ import {
   LogOut,
   Plus,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Trash2,
   TrendingUp,
   Upload,
+  UserCheck,
+  Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -26,24 +31,32 @@ import { compressImageFile } from '../utils/localDb';
 import { countPendingTopups } from '../utils/topupLogic';
 import {
   DEFAULT_OWNER_STATS_ITEMS,
+  DEFAULT_PAYMENT_ACCOUNTS,
   DEFAULT_STORE_CATEGORIES,
+  getEffectiveCoinPackages,
   getEffectiveOwnerStats,
+  getEffectivePaymentAccounts,
   getEffectiveStoreCategories,
+  isUserBanned,
   normalizeCategorySlug,
+  normalizeSupportLink,
   resolveLocalizedLabel,
   resolveOwnerStatValue,
 } from '../utils/storeConfig';
-import type {
-  AppLanguage,
-  OrderRecord,
-  ProductItem,
-  StatAccent,
-  StoreCategoryItem,
-  StoreStats,
-  TopStatItem,
-  TopupRequest,
-  UserProfile,
-  WallpaperPreset,
+import {
+  COIN_PACKAGES,
+  type AppLanguage,
+  type CoinTopupPackage,
+  type OrderRecord,
+  type PaymentAccountItem,
+  type ProductItem,
+  type StatAccent,
+  type StoreCategoryItem,
+  type StoreStats,
+  type TopStatItem,
+  type TopupRequest,
+  type UserProfile,
+  type WallpaperPreset,
 } from '../types';
 
 interface OwnerDashboardProps {
@@ -59,6 +72,8 @@ interface OwnerDashboardProps {
   onApproveTopup: (requestId: string) => boolean;
   onRejectTopup: (requestId: string) => void;
   onAdjustCoins: (delta: number) => void;
+  onBanUser: (input: { telegramId?: string; username?: string; fullName?: string; reason?: string }) => void;
+  onUnbanUser: (target: { id?: string; telegramId?: string; username?: string }) => void;
   onAddProduct: (product: Omit<ProductItem, 'id'>) => void;
   onDeleteProduct: (id: string) => void;
   onUpdateUserProfile: (updated: Partial<UserProfile>) => void;
@@ -99,6 +114,8 @@ export function OwnerDashboard({
   onApproveTopup,
   onRejectTopup,
   onAdjustCoins,
+  onBanUser,
+  onUnbanUser,
   onAddProduct,
   onDeleteProduct,
   onUpdateUserProfile,
@@ -108,17 +125,60 @@ export function OwnerDashboard({
   onLogoutOwner,
 }: OwnerDashboardProps) {
   const t = getTranslations(lang);
-  const [activeTab, setActiveTab] = useState<'orders' | 'topups' | 'products' | 'add' | 'settings'>(
-    'orders'
-  );
+  const [activeTab, setActiveTab] = useState<
+    'orders' | 'topups' | 'users' | 'products' | 'add' | 'settings'
+  >('orders');
   const pendingTopupCount = countPendingTopups(topupRequests);
+  const bannedUsers = userProfile.bannedUsers ?? [];
   const [manualCoinInput, setManualCoinInput] = useState('100');
+  const [banTgIdInput, setBanTgIdInput] = useState('');
+  const [banUsernameInput, setBanUsernameInput] = useState('');
+  const [banReasonInput, setBanReasonInput] = useState('');
   const [copiedBotUrl, setCopiedBotUrl] = useState(false);
   const [dbFeedback, setDbFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  // Effective stats bar items & store categories
+  // Effective stats bar items, store categories, payment accounts & coin packages
   const statsItems = getEffectiveOwnerStats(userProfile.ownerStatsItems);
   const categoryItems = getEffectiveStoreCategories(userProfile.storeCategories);
+  const paymentAccounts = getEffectivePaymentAccounts(userProfile.paymentAccounts);
+  const coinPackages = getEffectiveCoinPackages(userProfile.coinPackages);
+
+  const knownUsers = useMemo(() => {
+    const map = new Map<
+      string,
+      { telegramId: string; username: string; fullName: string; orderCount: number }
+    >();
+    const addEntry = (id: string, uname: string, name: string, incrementOrder: boolean) => {
+      const cleanId = (id ?? '').trim();
+      const cleanUser = (uname ?? '').replace(/^@+/, '').trim();
+      if (!cleanId && !cleanUser) return;
+      const key = cleanId ? `id:${cleanId}` : `u:${cleanUser.toLowerCase()}`;
+      const existing = map.get(key);
+      if (existing) {
+        if (incrementOrder) existing.orderCount += 1;
+        if (!existing.fullName && name) existing.fullName = name;
+        if (!existing.username && cleanUser) existing.username = cleanUser;
+      } else {
+        map.set(key, {
+          telegramId: cleanId,
+          username: cleanUser || cleanId,
+          fullName: (name ?? '').trim() || cleanUser || 'Telegram User',
+          orderCount: incrementOrder ? 1 : 0,
+        });
+      }
+    };
+
+    if (userProfile.telegramId || userProfile.username) {
+      addEntry(userProfile.telegramId, userProfile.username, userProfile.fullName, false);
+    }
+    for (const ord of orders) {
+      addEntry(ord.buyerTelegramId, ord.buyerTelegramUsername, ord.buyerTelegramUsername, true);
+    }
+    for (const req of topupRequests) {
+      addEntry(req.buyerTelegramId, req.buyerTelegramUsername, req.buyerFullName, true);
+    }
+    return Array.from(map.values());
+  }, [orders, topupRequests, userProfile.fullName, userProfile.telegramId, userProfile.username]);
 
   // New product form state
   const [name, setName] = useState('');
@@ -130,9 +190,12 @@ export function OwnerDashboard({
   const [description, setDescription] = useState('');
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Settings state (Shop name, logo emoji, support link, wallpaper)
+  // Settings state (Shop name, logo emoji, support channel & group links, wallpaper)
   const [supportLinkInput, setSupportLinkInput] = useState(
     userProfile.supportLink || 'https://t.me/myanmar_telegram_store'
+  );
+  const [supportGroupLinkInput, setSupportGroupLinkInput] = useState(
+    userProfile.supportGroupLink || ''
   );
   const [storeNameInput, setStoreNameInput] = useState(
     userProfile.storeName || 'မြန်မာ Telegram စတိုး'
@@ -191,6 +254,16 @@ export function OwnerDashboard({
   // New Category item draft inputs
   const [newCatMy, setNewCatMy] = useState('');
   const [newCatEn, setNewCatEn] = useState('');
+
+  // New Payment Account draft inputs
+  const [newPayProvider, setNewPayProvider] = useState('');
+  const [newPayNumber, setNewPayNumber] = useState('');
+  const [newPayHolder, setNewPayHolder] = useState('');
+
+  // New Coin Package draft inputs
+  const [newPkgCoins, setNewPkgCoins] = useState('');
+  const [newPkgKyat, setNewPkgKyat] = useState('');
+  const [newPkgBonus, setNewPkgBonus] = useState('');
 
   const handleUpdateStatItem = (id: string, patch: Partial<TopStatItem>) => {
     const updated = statsItems.map((item) => (item.id === id ? { ...item, ...patch } : item));
@@ -251,6 +324,75 @@ export function OwnerDashboard({
 
   const handleResetCategories = () => {
     onUpdateUserProfile({ storeCategories: DEFAULT_STORE_CATEGORIES });
+  };
+
+  const handleUpdatePaymentAccount = (id: string, patch: Partial<PaymentAccountItem>) => {
+    const updated = paymentAccounts.map((acc) => (acc.id === id ? { ...acc, ...patch } : acc));
+    onUpdateUserProfile({ paymentAccounts: updated });
+  };
+
+  const handleAddPaymentAccount = () => {
+    const providerName = newPayProvider.trim();
+    const accountNumber = newPayNumber.trim();
+    const accountName = newPayHolder.trim();
+    if (!providerName || !accountNumber) return;
+    const slug = normalizeCategorySlug(providerName);
+    const uniqueId = paymentAccounts.some((acc) => acc.id === slug)
+      ? `${slug}-${Date.now().toString(36)}`
+      : slug;
+    const nextItem: PaymentAccountItem = {
+      id: uniqueId,
+      providerName,
+      accountNumber,
+      accountName,
+    };
+    onUpdateUserProfile({ paymentAccounts: [...paymentAccounts, nextItem] });
+    setNewPayProvider('');
+    setNewPayNumber('');
+    setNewPayHolder('');
+  };
+
+  const handleDeletePaymentAccount = (id: string) => {
+    const next = paymentAccounts.filter((acc) => acc.id !== id);
+    if (next.length === 0) return;
+    onUpdateUserProfile({ paymentAccounts: next });
+  };
+
+  const handleResetPaymentAccounts = () => {
+    onUpdateUserProfile({ paymentAccounts: DEFAULT_PAYMENT_ACCOUNTS });
+  };
+
+  const handleUpdateCoinPackage = (id: string, patch: Partial<CoinTopupPackage>) => {
+    const updated = coinPackages.map((pkg) => (pkg.id === id ? { ...pkg, ...patch } : pkg));
+    onUpdateUserProfile({ coinPackages: updated });
+  };
+
+  const handleAddCoinPackage = () => {
+    const coins = Math.round(Number(newPkgCoins));
+    const priceKyat = Math.round(Number(newPkgKyat));
+    if (!Number.isFinite(coins) || coins <= 0 || !Number.isFinite(priceKyat) || priceKyat <= 0) {
+      return;
+    }
+    const nextPkg: CoinTopupPackage = {
+      id: `pkg-${Date.now().toString(36)}`,
+      coins,
+      priceKyat,
+      bonus: newPkgBonus.trim() || undefined,
+    };
+    onUpdateUserProfile({ coinPackages: [...coinPackages, nextPkg] });
+    setNewPkgCoins('');
+    setNewPkgKyat('');
+    setNewPkgBonus('');
+  };
+
+  const handleDeleteCoinPackage = (id: string) => {
+    const next = coinPackages.filter((pkg) => pkg.id !== id);
+    if (next.length === 0) return;
+    onUpdateUserProfile({ coinPackages: next });
+  };
+
+  const handleResetCoinPackages = () => {
+    onUpdateUserProfile({ coinPackages: COIN_PACKAGES });
   };
 
   const handleCreateProduct = (e: React.FormEvent) => {
@@ -422,8 +564,12 @@ export function OwnerDashboard({
     const trimmedLogoUrl = storeLogoUrlInput.trim();
     const finalLogoImage = trimmedLogoUrl || uploadedLogo;
 
+    const normalizedChannel = normalizeSupportLink(supportLinkInput);
+    const normalizedGroup = normalizeSupportLink(supportGroupLinkInput);
+
     onUpdateUserProfile({
-      supportLink: supportLinkInput.trim(),
+      supportLink: normalizedChannel,
+      supportGroupLink: normalizedGroup,
       storeName: storeNameInput.trim() || 'မြန်မာ Telegram စတိုး',
       storeLogoEmoji: storeLogoEmojiInput.trim() || '💎',
       storeLogoImageUrl: finalLogoImage,
@@ -478,6 +624,7 @@ export function OwnerDashboard({
             )}
             <button
               type="button"
+              data-testid="owner-logout-btn"
               onClick={onLogoutOwner}
               aria-label={t.ownerLogoutBtn}
               title={t.ownerLogoutBtn}
@@ -488,6 +635,7 @@ export function OwnerDashboard({
             </button>
             <button
               type="button"
+              data-testid="owner-close-btn"
               onClick={onClose}
               aria-label={t.closeAria}
               className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
@@ -542,6 +690,18 @@ export function OwnerDashboard({
             }`}
           >
             💰 {t.ownerTabTopups} ({pendingTopupCount})
+          </button>
+          <button
+            type="button"
+            data-testid="owner-tab-users"
+            onClick={() => setActiveTab('users')}
+            className={`rounded-2xl px-4 py-2.5 text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+              activeTab === 'users'
+                ? 'bg-rose-500 text-white shadow-md shadow-rose-500/25 font-bold'
+                : 'clear-glass-control text-rose-200 hover:text-white'
+            }`}
+          >
+            🚫 {lang === 'en' ? 'Users / Ban' : 'အသုံးပြုသူ / Ban'} ({bannedUsers.length})
           </button>
           <button
             type="button"
@@ -696,6 +856,249 @@ export function OwnerDashboard({
                 </div>
               </div>
 
+              {/* Owner-Editable Payment Accounts (KBZ Pay, Wave Pay, Custom) */}
+              <div
+                data-testid="owner-payment-accounts-card"
+                className="space-y-3 rounded-2xl border border-amber-500/25 bg-amber-950/15 p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                    <Wallet className="h-4 w-4 text-amber-300" />
+                    {t.ownerSettingsPaymentsTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetPaymentAccounts}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t.ownerSettingsStatsReset}
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {paymentAccounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="rounded-xl border border-white/10 bg-slate-950/60 p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          data-testid={`payment-provider-${acc.id}`}
+                          value={acc.providerName}
+                          onChange={(e) =>
+                            handleUpdatePaymentAccount(acc.id, { providerName: e.target.value })
+                          }
+                          placeholder={t.ownerSettingsPaymentsProviderPh}
+                          className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white focus:border-amber-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePaymentAccount(acc.id)}
+                          disabled={paymentAccounts.length <= 1}
+                          aria-label="Delete payment account"
+                          className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          data-testid={`payment-number-${acc.id}`}
+                          value={acc.accountNumber}
+                          onChange={(e) =>
+                            handleUpdatePaymentAccount(acc.id, { accountNumber: e.target.value })
+                          }
+                          placeholder={t.ownerSettingsPaymentsNumberPh}
+                          className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-amber-200 focus:border-amber-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          data-testid={`payment-holder-${acc.id}`}
+                          value={acc.accountName}
+                          onChange={(e) =>
+                            handleUpdatePaymentAccount(acc.id, { accountName: e.target.value })
+                          }
+                          placeholder={t.ownerSettingsPaymentsHolderPh}
+                          className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rounded-xl border border-dashed border-amber-400/30 bg-white/[0.02] p-2.5 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      data-testid="new-payment-provider"
+                      value={newPayProvider}
+                      onChange={(e) => setNewPayProvider(e.target.value)}
+                      placeholder={t.ownerSettingsPaymentsProviderPh}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      data-testid="new-payment-number"
+                      value={newPayNumber}
+                      onChange={(e) => setNewPayNumber(e.target.value)}
+                      placeholder={t.ownerSettingsPaymentsNumberPh}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      data-testid="new-payment-holder"
+                      value={newPayHolder}
+                      onChange={(e) => setNewPayHolder(e.target.value)}
+                      placeholder={t.ownerSettingsPaymentsHolderPh}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleAddPaymentAccount}
+                      data-testid="add-payment-btn"
+                      className="rounded-lg bg-amber-500/25 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/35 cursor-pointer"
+                    >
+                      {t.ownerSettingsPaymentsAdd}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Owner-Editable Coin Package Pricing */}
+              <div
+                data-testid="owner-coin-packages-card"
+                className="space-y-3 rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-emerald-200">
+                    <Coins className="h-4 w-4 text-emerald-300" />
+                    {lang === 'en'
+                      ? 'Coin Prices & Packages (Edit / Add / Delete)'
+                      : 'Coin စျေးနှုန်းနှင့် Package များ (ပြင် / ထည့် / ဖျက်ရန်)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetCoinPackages}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t.ownerSettingsStatsReset}
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {coinPackages.map((pkg) => (
+                    <div
+                      key={pkg.id}
+                      className="rounded-xl border border-white/10 bg-slate-950/60 p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
+                          <label className="space-y-0.5">
+                            <span className="block text-[10px] text-slate-400">Coins</span>
+                            <input
+                              type="number"
+                              min={1}
+                              data-testid={`coin-pkg-coins-${pkg.id}`}
+                              value={pkg.coins}
+                              onChange={(e) => {
+                                const val = Math.max(1, Math.round(Number(e.target.value) || 0));
+                                handleUpdateCoinPackage(pkg.id, { coins: val });
+                              }}
+                              className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-amber-200 focus:border-emerald-500 focus:outline-none"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="block text-[10px] text-slate-400">
+                              {lang === 'en' ? 'Price (MMK)' : 'စျေးနှုန်း (ကျပ်)'}
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              data-testid={`coin-pkg-price-${pkg.id}`}
+                              value={pkg.priceKyat}
+                              onChange={(e) => {
+                                const val = Math.max(1, Math.round(Number(e.target.value) || 0));
+                                handleUpdateCoinPackage(pkg.id, { priceKyat: val });
+                              }}
+                              className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-emerald-200 focus:border-emerald-500 focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCoinPackage(pkg.id)}
+                          disabled={coinPackages.length <= 1}
+                          aria-label="Delete coin package"
+                          className="mt-4 rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={pkg.bonus || ''}
+                        onChange={(e) =>
+                          handleUpdateCoinPackage(pkg.id, { bonus: e.target.value || undefined })
+                        }
+                        placeholder={
+                          lang === 'en'
+                            ? 'Bonus label (optional, e.g. +10% Bonus)'
+                            : 'ဘိုးနပ်စ် စာသား (ထည့်ချင်ရင် ထည့်ပါ၊ ဥပမာ ၁၀% ပိုရသည်)'
+                        }
+                        className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-cyan-200 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rounded-xl border border-dashed border-emerald-400/30 bg-white/[0.02] p-2.5 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      data-testid="new-coin-pkg-coins"
+                      value={newPkgCoins}
+                      onChange={(e) => setNewPkgCoins(e.target.value)}
+                      placeholder={lang === 'en' ? 'Coins (e.g. 500)' : 'Coin အရေအတွက်'}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      data-testid="new-coin-pkg-price"
+                      value={newPkgKyat}
+                      onChange={(e) => setNewPkgKyat(e.target.value)}
+                      placeholder={lang === 'en' ? 'Price MMK (e.g. 15000)' : 'စျေးနှုန်း (ကျပ်)'}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      data-testid="new-coin-pkg-bonus"
+                      value={newPkgBonus}
+                      onChange={(e) => setNewPkgBonus(e.target.value)}
+                      placeholder={lang === 'en' ? 'Bonus (optional)' : 'ဘိုးနပ်စ် (ရှိရင်)'}
+                      className="w-full rounded-lg border border-white/10 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleAddCoinPackage}
+                      data-testid="add-coin-pkg-btn"
+                      className="rounded-lg bg-emerald-500/25 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/35 cursor-pointer"
+                    >
+                      {lang === 'en' ? '+ Add Coin Package' : '+ Coin Package ထည့်မည်'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {/* Pending / Recent Topup Requests */}
               {topupRequests.length === 0 ? (
                 <p className="py-12 text-center text-sm text-slate-400">{t.ownerTopupsEmpty}</p>
@@ -784,6 +1187,192 @@ export function OwnerDashboard({
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {activeTab === 'users' && (
+            <div className="space-y-4" data-testid="owner-users-ban-panel">
+              {/* Manual Ban Form */}
+              <div className="rounded-2xl border border-rose-500/25 bg-rose-950/15 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold text-rose-200">
+                    <ShieldAlert className="h-4 w-4 text-rose-400" />
+                    {lang === 'en'
+                      ? 'Ban a Telegram User (by ID or @username)'
+                      : 'Telegram User ကို Ban မည် (ID သို့ @username ဖြင့်)'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    data-testid="ban-tg-id-input"
+                    value={banTgIdInput}
+                    onChange={(e) => setBanTgIdInput(e.target.value)}
+                    placeholder="Telegram ID (e.g. 98471022)"
+                    className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-rose-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    data-testid="ban-username-input"
+                    value={banUsernameInput}
+                    onChange={(e) => setBanUsernameInput(e.target.value)}
+                    placeholder="@username"
+                    className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-rose-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    data-testid="ban-reason-input"
+                    value={banReasonInput}
+                    onChange={(e) => setBanReasonInput(e.target.value)}
+                    placeholder={lang === 'en' ? 'Reason (optional)' : 'အကြောင်းပြချက် (ရှိရင်)'}
+                    className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="manual-ban-submit-btn"
+                    onClick={() => {
+                      if (!banTgIdInput.trim() && !banUsernameInput.trim()) return;
+                      onBanUser({
+                        telegramId: banTgIdInput.trim(),
+                        username: banUsernameInput.trim(),
+                        reason: banReasonInput.trim(),
+                      });
+                      setBanTgIdInput('');
+                      setBanUsernameInput('');
+                      setBanReasonInput('');
+                      setSuccessMsg(
+                        lang === 'en' ? 'User added to Ban list.' : 'User ကို Ban စာရင်းထဲ ထည့်ပြီးပါပြီ။'
+                      );
+                      setTimeout(() => setSuccessMsg(null), 2500);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/25 px-4 py-2 text-xs font-bold text-rose-200 border border-rose-500/35 hover:bg-rose-500/35 cursor-pointer active:scale-95"
+                  >
+                    <Ban className="h-3.5 w-3.5" />
+                    <span>{lang === 'en' ? 'Ban User' : 'Ban လုပ်မည်'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Active Banned List with Unban action */}
+              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 space-y-2.5">
+                <p className="flex items-center gap-2 text-xs font-bold text-white">
+                  <Ban className="h-4 w-4 text-rose-400" />
+                  <span>
+                    {lang === 'en'
+                      ? `Banned Users (${bannedUsers.length})`
+                      : `Ban ထားသော User များ (${bannedUsers.length})`}
+                  </span>
+                </p>
+
+                {bannedUsers.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    {lang === 'en' ? 'No users are currently banned.' : 'လက်ရှိ Ban ထားသော User မရှိသေးပါ။'}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {bannedUsers.map((entry) => (
+                      <div
+                        key={entry.id}
+                        data-testid={`banned-entry-${entry.username || entry.telegramId || entry.id}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/25 bg-rose-950/20 px-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-xs font-bold text-rose-200">
+                            {entry.username ? `@${entry.username}` : ''}{' '}
+                            {entry.telegramId ? `(${entry.telegramId})` : ''}
+                          </p>
+                          {entry.reason && (
+                            <p className="truncate text-[11px] text-slate-300">{entry.reason}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`unban-entry-${entry.id}`}
+                          onClick={() => onUnbanUser({ id: entry.id })}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/25 px-3 py-1.5 text-xs font-bold text-emerald-200 border border-emerald-500/35 hover:bg-emerald-500/35 cursor-pointer active:scale-95"
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                          <span>{lang === 'en' ? 'Unban' : 'Unban လုပ်မည်'}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Known Store Users with 1-tap Ban/Unban */}
+              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 space-y-2.5">
+                <p className="flex items-center gap-2 text-xs font-bold text-white">
+                  <Users className="h-4 w-4 text-cyan-300" />
+                  <span>
+                    {lang === 'en'
+                      ? `Store Users (${knownUsers.length})`
+                      : `စတိုးအသုံးပြုသူများ (${knownUsers.length})`}
+                  </span>
+                </p>
+
+                {knownUsers.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    {lang === 'en' ? 'No customer records yet.' : 'အသုံးပြုသူ မှတ်တမ်း မရှိသေးပါ။'}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {knownUsers.map((usr) => {
+                      const banMatch = isUserBanned(
+                        { telegramId: usr.telegramId, username: usr.username },
+                        bannedUsers
+                      );
+                      return (
+                        <div
+                          key={`${usr.telegramId}:${usr.username}`}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-white">
+                              {usr.fullName}{' '}
+                              <span className="font-mono font-normal text-cyan-300">
+                                @{usr.username}
+                              </span>
+                            </p>
+                            <p className="font-mono text-[10.5px] text-slate-400">
+                              {usr.telegramId ? `ID: ${usr.telegramId} · ` : ''}
+                              {lang === 'en' ? `Orders: ${usr.orderCount}` : `အော်ဒါ: ${usr.orderCount}`}
+                            </p>
+                          </div>
+                          {banMatch ? (
+                            <button
+                              type="button"
+                              onClick={() => onUnbanUser({ id: banMatch.id })}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/25 px-3 py-1.5 text-xs font-bold text-emerald-200 border border-emerald-500/35 hover:bg-emerald-500/35 cursor-pointer active:scale-95"
+                            >
+                              <UserCheck className="h-3.5 w-3.5" />
+                              <span>{lang === 'en' ? 'Unban' : 'Unban'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onBanUser({
+                                  telegramId: usr.telegramId,
+                                  username: usr.username,
+                                  fullName: usr.fullName,
+                                })
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-1.5 text-xs font-bold text-rose-200 border border-rose-500/30 hover:bg-rose-500/35 cursor-pointer active:scale-95"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              <span>{lang === 'en' ? 'Ban' : 'Ban'}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1037,16 +1626,54 @@ export function OwnerDashboard({
                 {logoError && <p className="text-[11px] text-rose-400">{logoError}</p>}
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-white">{t.ownerSettingsSupport}</label>
-                <input
-                  type="url"
-                  required
-                  value={supportLinkInput}
-                  onChange={(e) => setSupportLinkInput(e.target.value)}
-                  placeholder="https://t.me/your_channel"
-                  className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 font-mono text-sm text-white focus:border-cyan-500 focus:outline-none"
-                />
+              <div className="space-y-3 rounded-2xl border border-indigo-500/25 bg-indigo-950/15 p-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-white">
+                    {lang === 'en' ? 'Telegram Channel / Support Link' : 'Telegram Channel / အကူအညီ လင့်ခ်'}
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="owner-support-channel-input"
+                    value={supportLinkInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSupportLinkInput(val);
+                      const normalized = normalizeSupportLink(val);
+                      if (normalized || !val.trim()) {
+                        onUpdateUserProfile({ supportLink: normalized });
+                      }
+                    }}
+                    placeholder="https://t.me/your_channel သို့ @your_channel"
+                    className="w-full rounded-xl border border-white/10 bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-white">
+                    {lang === 'en' ? 'Telegram Group Link (Optional)' : 'Telegram Group လင့်ခ် (ထည့်ချင်ရင် ထည့်ပါ)'}
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="owner-support-group-input"
+                    value={supportGroupLinkInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSupportGroupLinkInput(val);
+                      const normalized = normalizeSupportLink(val);
+                      if (normalized || !val.trim()) {
+                        onUpdateUserProfile({ supportGroupLink: normalized });
+                      }
+                    }}
+                    placeholder="https://t.me/your_group သို့ @your_group"
+                    className="w-full rounded-xl border border-white/10 bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+
+                <p className="text-[10.5px] text-slate-400">
+                  {lang === 'en'
+                    ? 'Tapping Help in Profile auto-opens the link inside Telegram (if both Channel & Group are set, buyers get a 1-tap choice).'
+                    : 'Profile ထဲက အကူအညီ ကိုနှိပ်ရင် Telegram ထဲမှာ တိုက်ရိုက် auto ဖွင့်ပေးပါမယ် (၂ ခုလုံးထည့်ထားရင် ၁ ချက်နှိပ်ရွေးချယ်လို့ရအောင် ပေါ်ပါမယ်)။'}
+                </p>
               </div>
 
               {/* Owner-Editable Top Stats Bar Manager */}

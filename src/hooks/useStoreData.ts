@@ -21,6 +21,13 @@ import {
   type CreateTopupInput,
 } from '../utils/topupLogic';
 import {
+  addBannedUser,
+  coinsToEstimatedUsd,
+  computeCompletedRate,
+  computeUpdatedStatsAfterOrder,
+  removeBannedUser,
+} from '../utils/storeConfig';
+import {
   DEFAULT_GLASS_PARAMS,
   DEFAULT_LENS_MAGNIFICATION,
   DEFAULT_RIM_DIRECTION,
@@ -188,6 +195,7 @@ export function useStoreData() {
             storeName: parsed.storeName ?? defaults.storeName,
             storeLogoEmoji: parsed.storeLogoEmoji ?? defaults.storeLogoEmoji,
             supportLink: parsed.supportLink ?? defaults.supportLink,
+            supportGroupLink: parsed.supportGroupLink ?? defaults.supportGroupLink,
             wallpaperPreset: parsed.wallpaperPreset ?? defaults.wallpaperPreset,
             wallpaperImageUrl: parsed.wallpaperImageUrl ?? defaults.wallpaperImageUrl,
             loginBgPreset: parsed.loginBgPreset ?? defaults.loginBgPreset,
@@ -195,6 +203,9 @@ export function useStoreData() {
             language: parsed.language ?? defaults.language,
             ownerStatsItems: parsed.ownerStatsItems,
             storeCategories: parsed.storeCategories,
+            paymentAccounts: parsed.paymentAccounts,
+            coinPackages: parsed.coinPackages,
+            bannedUsers: parsed.bannedUsers,
           };
         } else {
           merged = { ...defaults, ...parsed };
@@ -366,12 +377,49 @@ export function useStoreData() {
     }));
   }, []);
 
-  const adjustCoins = useCallback((delta: number) => {
-    setUserProfile((prev) => ({
-      ...prev,
-      balanceCoins: applyCoinDelta(prev.balanceCoins, delta),
-    }));
-  }, []);
+  const adjustCoins = useCallback(
+    (delta: number) => {
+      const safeDelta = Number.isFinite(delta) ? Math.round(delta) : 0;
+      if (safeDelta === 0) return;
+
+      const tgId = userProfile.telegramId || '';
+      const username = userProfile.username || tgId || 'user';
+      const isCredit = safeDelta > 0;
+      const absCoins = Math.abs(safeDelta);
+      const usdValue = isCredit ? coinsToEstimatedUsd(absCoins) : 0;
+      const coinOrder: OrderRecord = {
+        id: `ord-coin-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        orderNumber: `${isCredit ? 'COIN' : 'ADJ'}-${Math.floor(10000 + Math.random() * 90000)}`,
+        productName: isCredit
+          ? `+${absCoins} Coins (Owner Added)`
+          : `-${absCoins} Coins (Owner Deducted)`,
+        category: 'coin-owner',
+        buyerTelegramUsername: username,
+        buyerTelegramId: tgId,
+        targetUsernameOrNumber: `@${username}`,
+        amountUsd: usdValue,
+        amountTon: 0,
+        amountCoins: absCoins,
+        paymentMethod: 'coin',
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+        notes: isCredit
+          ? 'Owner မှ Coin တိုက်ရိုက် ထည့်သွင်းပေးပြီးပါပြီ။'
+          : 'Owner မှ Coin နှုတ်ယူပြင်ဆင်ထားပါသည်။',
+      };
+
+      const nextOrders = [coinOrder, ...orders];
+      setOrders(nextOrders);
+      setStats((prev) =>
+        computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
+      );
+      setUserProfile((prev) => ({
+        ...prev,
+        balanceCoins: applyCoinDelta(prev.balanceCoins, safeDelta),
+      }));
+    },
+    [orders, products.length, userProfile.telegramId, userProfile.username]
+  );
 
   const deductCoins = useCallback(
     (coins: number): boolean => {
@@ -385,7 +433,7 @@ export function useStoreData() {
     [userProfile.balanceCoins]
   );
 
-  // Coin top-up requests queue (Buyer submits pending -> Owner approves -> Coins credited)
+  // Coin top-up requests queue (Buyer submits pending -> Owner approves -> Coins credited & logged in Orders/Stats)
   const submitTopupRequest = useCallback((input: CreateTopupInput): TopupRequest => {
     const req = createPendingTopupRequest(input);
     setTopupRequests((prev) => [req, ...prev]);
@@ -399,19 +447,62 @@ export function useStoreData() {
       );
       if (!target) return false;
 
+      const usdValue = coinsToEstimatedUsd(target.coins);
+      const topupOrder: OrderRecord = {
+        id: `ord-topup-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        orderNumber: target.requestNumber,
+        productName: `+${target.coins} Coins (${target.provider.toUpperCase()})`,
+        category: 'coin-topup',
+        buyerTelegramUsername: target.buyerTelegramUsername,
+        buyerTelegramId: target.buyerTelegramId,
+        targetUsernameOrNumber: `@${target.buyerTelegramUsername} (${target.priceKyat.toLocaleString()} Ks)`,
+        amountUsd: usdValue,
+        amountTon: 0,
+        amountCoins: target.coins,
+        paymentMethod: 'coin',
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+        notes: `Ref: ${target.transactionRef}`,
+      };
+
+      const nextOrders = [topupOrder, ...orders];
       setTopupRequests((prev) => approveTopupInList(prev, requestId).updatedRequests);
+      setOrders(nextOrders);
+      setStats((prev) =>
+        computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
+      );
       setUserProfile((prev) => ({
         ...prev,
         balanceCoins: applyCoinDelta(prev.balanceCoins, target.coins),
       }));
       return true;
     },
-    [topupRequests]
+    [topupRequests, orders, products.length]
   );
 
   const rejectTopupRequest = useCallback((requestId: string, note?: string) => {
     setTopupRequests((prev) => rejectTopupInList(prev, requestId, note));
   }, []);
+
+  const banUser = useCallback(
+    (input: { telegramId?: string; username?: string; fullName?: string; reason?: string }) => {
+      setUserProfile((prev) => ({
+        ...prev,
+        bannedUsers: addBannedUser(prev.bannedUsers, input),
+      }));
+    },
+    []
+  );
+
+  const unbanUser = useCallback(
+    (target: { id?: string; telegramId?: string; username?: string }) => {
+      setUserProfile((prev) => ({
+        ...prev,
+        bannedUsers: removeBannedUser(prev.bannedUsers, target),
+      }));
+    },
+    []
+  );
 
   const addOrder = useCallback(
     (newOrderData: Omit<OrderRecord, 'id' | 'orderNumber' | 'createdAt' | 'status'>) => {
@@ -424,26 +515,28 @@ export function useStoreData() {
         createdAt: new Date().toISOString(),
       };
 
-      setOrders((prev) => [order, ...prev]);
-      setStats((prev) => ({
-        ...prev,
-        totalOrders: prev.totalOrders + 1,
-        totalRevenueUsd: prev.totalRevenueUsd + order.amountUsd,
-      }));
+      const nextOrders = [order, ...orders];
+      setOrders(nextOrders);
+      setStats((prev) =>
+        computeUpdatedStatsAfterOrder(prev, nextOrders, order.amountUsd, products.length)
+      );
       return order;
     },
-    []
+    [orders, products.length]
   );
 
   const updateOrderStatus = useCallback(
     (orderId: string, status: OrderRecord['status'], notes?: string) => {
-      setOrders((prev) =>
-        prev.map((ord) =>
-          ord.id === orderId ? { ...ord, status, notes: notes ?? ord.notes } : ord
-        )
+      const nextOrders = orders.map((ord) =>
+        ord.id === orderId ? { ...ord, status, notes: notes ?? ord.notes } : ord
       );
+      setOrders(nextOrders);
+      setStats((prev) => ({
+        ...prev,
+        completedRate: computeCompletedRate(nextOrders, prev.completedRate),
+      }));
     },
-    []
+    [orders]
   );
 
   const addProduct = useCallback((product: Omit<ProductItem, 'id'>) => {
@@ -508,6 +601,8 @@ export function useStoreData() {
     submitTopupRequest,
     approveTopupRequest,
     rejectTopupRequest,
+    banUser,
+    unbanUser,
     addOrder,
     updateOrderStatus,
     addProduct,

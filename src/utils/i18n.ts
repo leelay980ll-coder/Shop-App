@@ -143,6 +143,11 @@ export interface Translations {
   ownerSettingsCatsAdd: string;
   ownerSettingsCatsPhMy: string;
   ownerSettingsCatsPhEn: string;
+  ownerSettingsPaymentsTitle: string;
+  ownerSettingsPaymentsAdd: string;
+  ownerSettingsPaymentsProviderPh: string;
+  ownerSettingsPaymentsNumberPh: string;
+  ownerSettingsPaymentsHolderPh: string;
   ownerSettingsSaveBtn: string;
   ownerSettingsSavedMsg: string;
   ownerSettingsTunerBtn: string;
@@ -327,6 +332,11 @@ const MY: Translations = {
   ownerSettingsCatsAdd: '+ Category အသစ် ထည့်မည်',
   ownerSettingsCatsPhMy: 'မြန်မာအမည်',
   ownerSettingsCatsPhEn: 'English Name',
+  ownerSettingsPaymentsTitle: 'ငွေလက်ခံ Payment အကောင့်များ (ပြင် / ထည့် / ဖျက်ရန်)',
+  ownerSettingsPaymentsAdd: '+ Payment အကောင့် ထည့်မည်',
+  ownerSettingsPaymentsProviderPh: 'Payment အမည် (ဥပမာ KBZ Pay)',
+  ownerSettingsPaymentsNumberPh: 'ဖုန်းနံပါတ် / အကောင့်နံပါတ်',
+  ownerSettingsPaymentsHolderPh: 'အကောင့်ပိုင်ရှင် အမည်',
   ownerSettingsSaveBtn: 'စတိုး ဆက်တင်များကို သိမ်းဆည်းမည်',
   ownerSettingsSavedMsg: 'စတိုး ဆက်တင်များကို အောင်မြင်စွာ သိမ်းဆည်းပြီးပါပြီ!',
   ownerSettingsTunerBtn: 'Liquid Glass ချိန်ညှိခွက် ဖွင့်ရန်',
@@ -508,6 +518,11 @@ const EN: Translations = {
   ownerSettingsCatsAdd: '+ Add Category',
   ownerSettingsCatsPhMy: 'Burmese label',
   ownerSettingsCatsPhEn: 'English label',
+  ownerSettingsPaymentsTitle: 'Payment Accounts (Edit / Add / Delete)',
+  ownerSettingsPaymentsAdd: '+ Add Payment Account',
+  ownerSettingsPaymentsProviderPh: 'Provider (e.g. KBZ Pay)',
+  ownerSettingsPaymentsNumberPh: 'Phone / Account Number',
+  ownerSettingsPaymentsHolderPh: 'Account Holder Name',
   ownerSettingsSaveBtn: 'Save Store Settings',
   ownerSettingsSavedMsg: 'Store settings saved successfully!',
   ownerSettingsTunerBtn: 'Open Liquid Glass Tuner',

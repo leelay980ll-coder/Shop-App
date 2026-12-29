@@ -6,7 +6,7 @@ export interface CreateTopupInput {
   buyerFullName: string;
   coins: number;
   priceKyat: number;
-  provider: 'kpay' | 'wave';
+  provider: string;
   transactionRef: string;
 }
 

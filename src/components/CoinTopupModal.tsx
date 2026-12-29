@@ -9,14 +9,18 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  COIN_PACKAGES,
   type AppLanguage,
-  type CoinTopupPackage,
   type TopupRequest,
   type UserProfile,
 } from '../types';
 import type { CreateTopupInput } from '../utils/topupLogic';
 import { getTranslations } from '../utils/i18n';
+import {
+  formatPaymentAccountDisplay,
+  getEffectiveCoinPackages,
+  getEffectivePaymentAccounts,
+  resolvePaymentProviderLabel,
+} from '../utils/storeConfig';
 
 interface CoinTopupModalProps {
   userProfile: UserProfile;
@@ -33,16 +37,31 @@ export function CoinTopupModal({
   onClose,
   onSubmitTopupRequest,
 }: CoinTopupModalProps) {
-  const [selectedPkg, setSelectedPkg] = useState<CoinTopupPackage>(COIN_PACKAGES[1]); // 300 coins
-  const [paymentProvider, setPaymentProvider] = useState<'kpay' | 'wave'>('kpay');
+  const paymentAccounts = useMemo(
+    () => getEffectivePaymentAccounts(userProfile.paymentAccounts),
+    [userProfile.paymentAccounts]
+  );
+  const coinPackages = useMemo(
+    () => getEffectiveCoinPackages(userProfile.coinPackages),
+    [userProfile.coinPackages]
+  );
+  const [selectedPkgId, setSelectedPkgId] = useState<string>(
+    () => coinPackages[1]?.id || coinPackages[0]?.id || 'c1'
+  );
+  const [paymentProviderId, setPaymentProviderId] = useState<string>(
+    () => paymentAccounts[0]?.id || 'kpay'
+  );
   const [transactionRef, setTransactionRef] = useState('');
   const [submittedRequest, setSubmittedRequest] = useState<TopupRequest | null>(null);
   const [copied, setCopied] = useState(false);
 
   const t = getTranslations(lang);
-  const kpayAccount = '09971234567 (Kyaw Zin Win)';
-  const waveAccount = '09798765432 (Kyaw Zin Win)';
-  const activeAccount = paymentProvider === 'kpay' ? kpayAccount : waveAccount;
+  const selectedPkg =
+    coinPackages.find((pkg) => pkg.id === selectedPkgId) || coinPackages[0];
+  const activeAccountObj =
+    paymentAccounts.find((acc) => acc.id === paymentProviderId) || paymentAccounts[0];
+  const activeAccountDisplay = formatPaymentAccountDisplay(activeAccountObj);
+  const activeCopyText = activeAccountObj.accountNumber.trim() || activeAccountDisplay;
 
   const userRecentRequests = useMemo(
     () =>
@@ -58,7 +77,7 @@ export function CoinTopupModal({
 
   const handleCopy = () => {
     try {
-      navigator.clipboard?.writeText(activeAccount);
+      navigator.clipboard?.writeText(activeCopyText);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -76,7 +95,7 @@ export function CoinTopupModal({
       buyerFullName: userProfile.fullName,
       coins: selectedPkg.coins,
       priceKyat: selectedPkg.priceKyat,
-      provider: paymentProvider,
+      provider: activeAccountObj.id,
       transactionRef: cleanedRef,
     });
     setSubmittedRequest(req);
@@ -164,14 +183,14 @@ export function CoinTopupModal({
               {/* Package selector */}
               <div className="space-y-2">
                 <label className="block text-xs font-medium text-slate-300">{t.topupSelectPkg}</label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {COIN_PACKAGES.map((pkg) => {
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5" data-testid="topup-coin-packages">
+                  {coinPackages.map((pkg) => {
                     const active = selectedPkg.id === pkg.id;
                     return (
                       <button
                         key={pkg.id}
                         type="button"
-                        onClick={() => setSelectedPkg(pkg)}
+                        onClick={() => setSelectedPkgId(pkg.id)}
                         className={`flex flex-col items-center rounded-2xl border p-3 transition-all cursor-pointer ${
                           active
                             ? 'border-amber-500 bg-amber-500/15 shadow-lg shadow-amber-500/10 text-white'
@@ -191,35 +210,34 @@ export function CoinTopupModal({
                 </div>
               </div>
 
-              {/* Payment provider (KPay / Wave) */}
+              {/* Payment provider buttons (owner-editable) */}
               <div className="space-y-2">
                 <label className="block text-xs font-medium text-slate-300">{t.topupSelectMethod}</label>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentProvider('kpay')}
-                    className={`flex items-center justify-center gap-2 rounded-2xl border p-3 transition-all cursor-pointer font-semibold text-sm ${
-                      paymentProvider === 'kpay'
-                        ? 'border-cyan-500 bg-cyan-500/20 text-white shadow-md'
-                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    <Smartphone className="h-4 w-4 text-cyan-400" />
-                    <span>KBZ Pay</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentProvider('wave')}
-                    className={`flex items-center justify-center gap-2 rounded-2xl border p-3 transition-all cursor-pointer font-semibold text-sm ${
-                      paymentProvider === 'wave'
-                        ? 'border-indigo-500 bg-indigo-500/20 text-white shadow-md'
-                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    <Smartphone className="h-4 w-4 text-indigo-400" />
-                    <span>Wave Pay</span>
-                  </button>
+                <div className="grid grid-cols-2 gap-3" data-testid="topup-payment-methods">
+                  {paymentAccounts.map((acc, idx) => {
+                    const isSelected = activeAccountObj.id === acc.id;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => setPaymentProviderId(acc.id)}
+                        className={`flex items-center justify-center gap-2 rounded-2xl border p-3 transition-all cursor-pointer font-semibold text-sm ${
+                          isSelected
+                            ? idx % 2 === 0
+                              ? 'border-cyan-500 bg-cyan-500/20 text-white shadow-md'
+                              : 'border-indigo-500 bg-indigo-500/20 text-white shadow-md'
+                            : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <Smartphone
+                          className={`h-4 w-4 shrink-0 ${
+                            idx % 2 === 0 ? 'text-cyan-400' : 'text-indigo-400'
+                          }`}
+                        />
+                        <span className="truncate">{acc.providerName}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -232,12 +250,20 @@ export function CoinTopupModal({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5">
-                  <span className="font-mono text-xs text-white">{activeAccount}</span>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <p
+                      data-testid="topup-active-account"
+                      className="truncate font-mono text-xs font-semibold text-white"
+                    >
+                      {activeAccountDisplay}
+                    </p>
+                    <p className="text-[10.5px] text-slate-400">{activeAccountObj.providerName}</p>
+                  </div>
                   <button
                     type="button"
                     onClick={handleCopy}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-white/20 cursor-pointer"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-white/20 cursor-pointer"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     <span>{copied ? t.topupCopiedBtn : t.topupCopyBtn}</span>
@@ -290,7 +316,7 @@ export function CoinTopupModal({
                             {req.requestNumber} · +{req.coins} Coins
                           </p>
                           <p className="font-mono text-[10.5px] text-slate-400">
-                            {req.provider.toUpperCase()} · Ref {req.transactionRef}
+                            {resolvePaymentProviderLabel(req.provider, paymentAccounts)} · Ref {req.transactionRef}
                           </p>
                         </div>
                         <span

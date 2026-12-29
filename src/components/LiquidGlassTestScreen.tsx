@@ -89,9 +89,6 @@ export function LiquidGlassTestScreen({
     try {
       tg?.ready?.();
       tg?.expand?.();
-      if (tg?.isVersionAtLeast?.('7.7')) {
-        tg?.disableVerticalSwipes?.();
-      }
     } catch {
       /* ignore outside Telegram */
     }

@@ -57,6 +57,22 @@ export interface StoreCategoryItem {
   isBuiltin?: boolean;
 }
 
+export interface PaymentAccountItem {
+  id: string;
+  providerName: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+export interface BannedUserRecord {
+  id: string;
+  telegramId?: string;
+  username?: string;
+  fullName?: string;
+  reason?: string;
+  bannedAt: string;
+}
+
 export interface TopupRequest {
   id: string;
   requestNumber: string;
@@ -65,7 +81,7 @@ export interface TopupRequest {
   buyerFullName: string;
   coins: number;
   priceKyat: number;
-  provider: 'kpay' | 'wave';
+  provider: string;
   transactionRef: string;
   status: 'pending' | 'approved' | 'rejected';
   createdAt: string;
@@ -83,6 +99,7 @@ export interface UserProfile {
   phone: string;
   isOwner: boolean;
   supportLink: string;
+  supportGroupLink?: string;
   storeName: string;
   storeLogoEmoji: string;
   storeLogoImageUrl?: string;
@@ -94,6 +111,9 @@ export interface UserProfile {
   language?: AppLanguage;
   ownerStatsItems?: TopStatItem[];
   storeCategories?: StoreCategoryItem[];
+  paymentAccounts?: PaymentAccountItem[];
+  coinPackages?: CoinTopupPackage[];
+  bannedUsers?: BannedUserRecord[];
 }
 
 export interface CoinTopupPackage {
