@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   sanitizePhotoUrl,
   extractTelegramUser,
+  hasRealTelegramUser,
+  parseTelegramUserFromHash,
   getAvatarInitials,
 } from './telegramUser';
 
@@ -38,6 +40,27 @@ test('extractTelegramUser parses valid Telegram WebApp user fields safely', () =
 test('extractTelegramUser returns empty object when user is missing', () => {
   assert.deepEqual(extractTelegramUser(null), {});
   assert.deepEqual(extractTelegramUser(undefined), {});
+});
+
+test('hasRealTelegramUser requires a real non-empty Telegram user id', () => {
+  assert.equal(hasRealTelegramUser({ id: 555001, first_name: 'Aung' }), true);
+  assert.equal(hasRealTelegramUser({ first_name: 'NoId', username: 'fake' }), false);
+  assert.equal(hasRealTelegramUser({ id: '' }), false);
+  assert.equal(hasRealTelegramUser(undefined), false);
+});
+
+test('parseTelegramUserFromHash extracts real user from #tgWebAppData hash', () => {
+  const payload = encodeURIComponent(
+    JSON.stringify({ id: 778899, first_name: 'Su', username: 'su_myat' })
+  );
+  const hash = `#tgWebAppData=${encodeURIComponent(`user=${payload}&auth_date=123`)}`;
+  assert.deepEqual(parseTelegramUserFromHash(hash), {
+    id: 778899,
+    first_name: 'Su',
+    username: 'su_myat',
+  });
+  assert.equal(parseTelegramUserFromHash('#random=1'), undefined);
+  assert.equal(parseTelegramUserFromHash(''), undefined);
 });
 
 test('getAvatarInitials handles English and Burmese names cleanly', () => {

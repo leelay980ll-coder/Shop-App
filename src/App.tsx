@@ -80,6 +80,7 @@ export default function App() {
     orders,
     topupRequests,
     stats,
+    hasTelegramAuth,
     ownerMode,
     setOwnerMode,
     userProfile,
@@ -314,19 +315,16 @@ export default function App() {
   const storeName = userProfile.storeName || 'မြန်မာ Telegram စတိုး';
   const storeLogoEmoji = userProfile.storeLogoEmoji || '💎';
 
-  const handleEnterStore = useCallback(
-    (patch: { fullName: string; username: string }) => {
-      triggerHaptic('medium');
-      updateUserProfile(patch);
-      try {
-        sessionStorage.setItem('tg_store_logged_in', '1');
-      } catch {
-        /* ignore */
-      }
-      setIsLoggedIn(true);
-    },
-    [triggerHaptic, updateUserProfile]
-  );
+  const handleEnterStore = useCallback(() => {
+    if (!hasTelegramAuth) return;
+    triggerHaptic('medium');
+    try {
+      sessionStorage.setItem('tg_store_logged_in', '1');
+    } catch {
+      /* ignore */
+    }
+    setIsLoggedIn(true);
+  }, [hasTelegramAuth, triggerHaptic]);
 
   const handleLogoutToLogin = useCallback(() => {
     triggerHaptic('light');
@@ -338,10 +336,11 @@ export default function App() {
     setIsLoggedIn(false);
   }, [triggerHaptic]);
 
-  if (!isLoggedIn) {
+  if (!hasTelegramAuth || !isLoggedIn) {
     return (
       <LoginPage
         userProfile={userProfile}
+        hasTelegramAuth={hasTelegramAuth}
         lang={lang}
         onChangeLanguage={handleChangeLanguage}
         onEnterStore={handleEnterStore}

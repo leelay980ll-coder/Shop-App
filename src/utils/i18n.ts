@@ -155,6 +155,10 @@ export interface Translations {
   loginUsernamePh: string;
   loginEnterBtn: string;
   loginWaitBtn: string;
+  loginTgRequiredTitle: string;
+  loginTgRequiredSub: string;
+  loginTgOpenBtn: string;
+  loginTgVerifiedBadge: string;
   logoutToLoginLabel: string;
   logoutToLoginBtn: string;
 
@@ -334,6 +338,10 @@ const MY: Translations = {
   loginUsernamePh: 'Telegram username',
   loginEnterBtn: 'စတိုးထဲသို့ ဝင်ရောက်မည်',
   loginWaitBtn: 'ခေတ္တစောင့်ပါ...',
+  loginTgRequiredTitle: 'Telegram အကောင့်ဖြင့်သာ ဝင်ရောက်နိုင်ပါသည်',
+  loginTgRequiredSub: 'အကောင့်အတု မပြသဘဲ သင့် Telegram အကောင့်အစစ်ဖြင့်သာ ဝင်ခွင့်ပေးထားပါသည်။ Telegram Bot ထဲမှ Mini App ကို ပြန်ဖွင့်ပေးပါ။',
+  loginTgOpenBtn: 'Telegram Bot တွင် ဖွင့်မည်',
+  loginTgVerifiedBadge: 'Telegram အကောင့် အတည်ပြုပြီး',
   logoutToLoginLabel: 'Login စာမျက်နှာသို့ ပြန်သွားရန်',
   logoutToLoginBtn: 'ထွက်မည်',
 
@@ -511,6 +519,10 @@ const EN: Translations = {
   loginUsernamePh: 'Telegram username',
   loginEnterBtn: 'Enter Store',
   loginWaitBtn: 'Please wait...',
+  loginTgRequiredTitle: 'Telegram Account Required',
+  loginTgRequiredSub: 'No demo account is shown here. Please open this Mini App directly inside your Telegram Bot to sign in with your real Telegram account.',
+  loginTgOpenBtn: 'Open in Telegram',
+  loginTgVerifiedBadge: 'Telegram Account Verified',
   logoutToLoginLabel: 'Return to Login Page',
   logoutToLoginBtn: 'Log out',
 

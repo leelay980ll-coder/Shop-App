@@ -1,6 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { INITIAL_ORDERS, INITIAL_PRODUCTS, INITIAL_STATS } from '../data/seedStore';
-import { extractTelegramUser, type TelegramWebAppUser } from '../utils/telegramUser';
+import {
+  extractTelegramUser,
+  hasRealTelegramUser,
+  parseTelegramUserFromHash,
+  type TelegramWebAppUser,
+} from '../utils/telegramUser';
 import {
   buildStoreBackup,
   loadMediaImage,
@@ -28,7 +33,9 @@ function readTelegramUser(): TelegramWebAppUser | undefined {
   const tg = window.Telegram?.WebApp as
     | { initDataUnsafe?: { user?: TelegramWebAppUser } }
     | undefined;
-  return tg?.initDataUnsafe?.user;
+  const direct = tg?.initDataUnsafe?.user;
+  if (hasRealTelegramUser(direct)) return direct;
+  return parseTelegramUserFromHash(window.location.hash);
 }
 
 function safeSetItem(key: string, value: string): void {
@@ -101,15 +108,19 @@ export function useStoreData() {
     return localStorage.getItem('tg_store_owner') === 'true';
   });
 
+  const [hasTelegramAuth, setHasTelegramAuth] = useState<boolean>(() =>
+    hasRealTelegramUser(readTelegramUser())
+  );
+
   const [userProfile, setUserProfile] = useState<UserProfile>(() => {
     const defaults: UserProfile = {
-      telegramId: '98471022',
-      username: 'kyaw_zin_win',
-      fullName: 'ကျော်ဇင်ဝင်း',
-      balanceCoins: 450,
-      balanceTon: 5.0,
-      balanceStars: 500,
-      phone: '+959971234567',
+      telegramId: '',
+      username: '',
+      fullName: '',
+      balanceCoins: 0,
+      balanceTon: 0,
+      balanceStars: 0,
+      phone: '',
       isOwner: false,
       supportLink: 'https://t.me/myanmar_telegram_store',
       storeName: 'မြန်မာ Telegram စတိုး',
@@ -125,20 +136,52 @@ export function useStoreData() {
     const saved = localStorage.getItem('tg_store_user_profile');
     if (saved) {
       try {
-        merged = { ...defaults, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved) as Partial<UserProfile>;
+        const isLegacyDemoAccount =
+          parsed.telegramId === '98471022' ||
+          parsed.username?.toLowerCase() === 'kyaw_zin_win' ||
+          parsed.fullName === 'ကျော်ဇင်ဝင်း';
+        if (isLegacyDemoAccount) {
+          // Strip legacy fake account fields while keeping store settings
+          merged = {
+            ...defaults,
+            storeName: parsed.storeName ?? defaults.storeName,
+            storeLogoEmoji: parsed.storeLogoEmoji ?? defaults.storeLogoEmoji,
+            supportLink: parsed.supportLink ?? defaults.supportLink,
+            wallpaperPreset: parsed.wallpaperPreset ?? defaults.wallpaperPreset,
+            wallpaperImageUrl: parsed.wallpaperImageUrl ?? defaults.wallpaperImageUrl,
+            loginBgPreset: parsed.loginBgPreset ?? defaults.loginBgPreset,
+            loginBgImageUrl: parsed.loginBgImageUrl ?? defaults.loginBgImageUrl,
+            language: parsed.language ?? defaults.language,
+            ownerStatsItems: parsed.ownerStatsItems,
+            storeCategories: parsed.storeCategories,
+          };
+        } else {
+          merged = { ...defaults, ...parsed };
+        }
       } catch {
         /* fallback */
       }
     }
 
-    const tgUser = extractTelegramUser(readTelegramUser());
-    if (tgUser.telegramId || tgUser.photoUrl || tgUser.username || tgUser.fullName) {
+    const rawTgUser = readTelegramUser();
+    if (hasRealTelegramUser(rawTgUser)) {
+      const tgUser = extractTelegramUser(rawTgUser);
       merged = {
         ...merged,
-        telegramId: tgUser.telegramId ?? merged.telegramId,
-        username: tgUser.username ?? merged.username,
-        fullName: tgUser.fullName ?? merged.fullName,
-        photoUrl: tgUser.photoUrl ?? merged.photoUrl,
+        telegramId: tgUser.telegramId ?? '',
+        username: tgUser.username ?? tgUser.telegramId ?? '',
+        fullName: tgUser.fullName ?? tgUser.username ?? 'Telegram User',
+        photoUrl: tgUser.photoUrl,
+      };
+    } else {
+      // Never leak any cached account details when not opened with a real Telegram account
+      merged = {
+        ...merged,
+        telegramId: '',
+        username: '',
+        fullName: '',
+        photoUrl: undefined,
       };
     }
 
@@ -167,29 +210,43 @@ export function useStoreData() {
     };
   }, []);
 
-  // Re-check Telegram initDataUnsafe once after mount if injected asynchronously
+  // Check Telegram initDataUnsafe after mount (with brief retry for slow Android WebViews)
   useEffect(() => {
-    const tgUser = extractTelegramUser(readTelegramUser());
-    if (!tgUser.telegramId && !tgUser.photoUrl && !tgUser.username && !tgUser.fullName) return;
+    const syncTgUser = (): boolean => {
+      const rawTgUser = readTelegramUser();
+      if (!hasRealTelegramUser(rawTgUser)) return false;
+      const tgUser = extractTelegramUser(rawTgUser);
+      setHasTelegramAuth(true);
+      setUserProfile((prev) => {
+        const next: UserProfile = {
+          ...prev,
+          telegramId: tgUser.telegramId ?? prev.telegramId,
+          username: tgUser.username ?? tgUser.telegramId ?? prev.username,
+          fullName: tgUser.fullName ?? tgUser.username ?? prev.fullName,
+          photoUrl: tgUser.photoUrl ?? prev.photoUrl,
+        };
+        if (
+          next.telegramId === prev.telegramId &&
+          next.username === prev.username &&
+          next.fullName === prev.fullName &&
+          next.photoUrl === prev.photoUrl
+        ) {
+          return prev;
+        }
+        return next;
+      });
+      return true;
+    };
 
-    setUserProfile((prev) => {
-      const next: UserProfile = {
-        ...prev,
-        telegramId: tgUser.telegramId ?? prev.telegramId,
-        username: tgUser.username ?? prev.username,
-        fullName: tgUser.fullName ?? prev.fullName,
-        photoUrl: tgUser.photoUrl ?? prev.photoUrl,
-      };
-      if (
-        next.telegramId === prev.telegramId &&
-        next.username === prev.username &&
-        next.fullName === prev.fullName &&
-        next.photoUrl === prev.photoUrl
-      ) {
-        return prev;
+    if (syncTgUser()) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (syncTgUser() || attempts >= 8) {
+        window.clearInterval(timer);
       }
-      return next;
-    });
+    }, 150);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Persist lightweight tables safely
@@ -380,6 +437,7 @@ export function useStoreData() {
     orders,
     topupRequests,
     stats,
+    hasTelegramAuth,
     ownerMode,
     setOwnerMode,
     userProfile,

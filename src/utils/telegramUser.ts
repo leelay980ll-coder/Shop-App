@@ -65,6 +65,36 @@ export function extractTelegramUser(
 }
 
 /**
+ * Returns true strictly when a real Telegram user ID is present.
+ */
+export function hasRealTelegramUser(user?: TelegramWebAppUser | null): boolean {
+  const parsed = extractTelegramUser(user);
+  return Boolean(parsed.telegramId);
+}
+
+/**
+ * Fallback parser for Telegram's #tgWebAppData=... URL hash parameter
+ * in case WebView populates the hash before initDataUnsafe.
+ */
+export function parseTelegramUserFromHash(hash?: string | null): TelegramWebAppUser | undefined {
+  if (!hash || typeof hash !== 'string') return undefined;
+  const cleanHash = hash.replace(/^#/, '');
+  if (!cleanHash.includes('tgWebAppData=')) return undefined;
+  try {
+    const outer = new URLSearchParams(cleanHash);
+    const tgDataRaw = outer.get('tgWebAppData');
+    if (!tgDataRaw) return undefined;
+    const inner = new URLSearchParams(tgDataRaw);
+    const userJson = inner.get('user');
+    if (!userJson) return undefined;
+    const parsed = JSON.parse(userJson) as TelegramWebAppUser;
+    return hasRealTelegramUser(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Returns a clean 1-2 character avatar fallback string from a user's display name.
  * Uses Intl.Segmenter when available so Burmese combining marks are never split mid-syllable.
  */
