@@ -102,20 +102,7 @@ export function getEffectiveOwnerStats(saved?: TopStatItem[]): TopStatItem[] {
   return DEFAULT_OWNER_STATS_ITEMS;
 }
 
-export const DEFAULT_PAYMENT_ACCOUNTS: PaymentAccountItem[] = [
-  {
-    id: 'kpay',
-    providerName: 'KBZ Pay',
-    accountNumber: '09971234567',
-    accountName: 'Kyaw Zin Win',
-  },
-  {
-    id: 'wave',
-    providerName: 'Wave Pay',
-    accountNumber: '09798765432',
-    accountName: 'Kyaw Zin Win',
-  },
-];
+export const DEFAULT_PAYMENT_ACCOUNTS: PaymentAccountItem[] = [];
 
 export function getEffectiveStoreCategories(saved?: StoreCategoryItem[]): StoreCategoryItem[] {
   if (Array.isArray(saved) && saved.length > 0) {

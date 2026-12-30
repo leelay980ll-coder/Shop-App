@@ -60,7 +60,8 @@ export function CoinTopupModal({
   const selectedPkg =
     coinPackages.find((pkg) => pkg.id === selectedPkgId) || coinPackages[0];
   const activeAccountObj =
-    paymentAccounts.find((acc) => acc.id === paymentProviderId) || paymentAccounts[0];
+    paymentAccounts.find((acc) => acc.id === paymentProviderId) ||
+    paymentAccounts[0] || { id: '', providerName: '', accountNumber: '', accountName: '' };
   const activeAccountDisplay = formatPaymentAccountDisplay(activeAccountObj);
   const activeCopyText = activeAccountObj.accountNumber.trim() || activeAccountDisplay;
 
@@ -85,7 +86,7 @@ export function CoinTopupModal({
   const handleSubmitTopup = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedRef = transactionRef.trim();
-    if (!cleanedRef) return;
+    if (!cleanedRef || !activeAccountObj.accountNumber.trim()) return;
     const req = onSubmitTopupRequest({
       buyerTelegramId: userProfile.telegramId,
       buyerTelegramUsername: userProfile.username,
@@ -286,7 +287,8 @@ export function CoinTopupModal({
                 <button
                   type="submit"
                   data-testid="topup-submit-btn"
-                  className="w-full rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-indigo-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-amber-500/20 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2"
+                  disabled={!activeAccountObj.accountNumber.trim()}
+                  className="w-full rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-indigo-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-amber-500/20 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-40"
                 >
                   <CheckCircle2 className="h-4 w-4" />
                   <span>
