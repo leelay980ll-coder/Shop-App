@@ -71,8 +71,10 @@ export function resolveOwnerStatValue(
   if (override) return override;
 
   switch (item.builtinKey) {
-    case 'revenue':
-      return `$${stats.totalRevenueUsd.toFixed(2)}`;
+    case 'revenue': {
+      const mmk = typeof stats.totalRevenueMmk === 'number' && stats.totalRevenueMmk > 0 ? stats.totalRevenueMmk : Math.round((stats.totalRevenueUsd || 0) * 700);
+      return formatMmk(mmk);
+    }
     case 'orders':
       return String(stats.totalOrders);
     case 'products':
@@ -179,6 +181,15 @@ export function getEffectiveCoinPackages(saved?: CoinTopupPackage[]): CoinTopupP
   return COIN_PACKAGES;
 }
 
+export const COIN_MMK_RATE_COINS = 100;
+export const COIN_MMK_RATE_VALUE = 3500;
+export const MMK_PER_COIN = COIN_MMK_RATE_VALUE / COIN_MMK_RATE_COINS;
+export function coinsToMmk(coins: number): number { const safe = Number.isFinite(coins) ? Math.max(0, coins) : 0; return Math.round(safe * MMK_PER_COIN); }
+export function mmkToCoins(mmk: number): number { const safe = Number.isFinite(mmk) ? Math.max(0, mmk) : 0; return Math.max(0, Math.round(safe / MMK_PER_COIN)); }
+export function formatMmk(amount: number): string { const safe = Number.isFinite(amount) ? Math.round(amount) : 0; return `${safe.toLocaleString('en-US')} MMK`; }
+export function getProductMmk(item: { priceMmk?: number; priceCoins?: number }): number { return typeof item.priceMmk === 'number' && item.priceMmk > 0 ? Math.round(item.priceMmk) : coinsToMmk(item.priceCoins ?? 0); }
+export function getOrderMmk(ord: { amountMmk?: number; amountCoins?: number }): number { return typeof ord.amountMmk === 'number' && ord.amountMmk > 0 ? Math.round(ord.amountMmk) : coinsToMmk(ord.amountCoins ?? 0); }
+
 export function coinsToEstimatedUsd(coins: number): number {
   const safe = Number.isFinite(coins) ? Math.max(0, coins) : 0;
   return Number((safe * 0.05).toFixed(2));
@@ -195,10 +206,14 @@ export function computeUpdatedStatsAfterOrder(
   prevStats: StoreStats,
   orders: OrderRecord[],
   addedRevenueUsd: number,
-  productCount: number
+  productCount: number,
+  addedRevenueMmk?: number
 ): StoreStats {
+  const prevMmk = typeof prevStats.totalRevenueMmk === 'number' && prevStats.totalRevenueMmk > 0 ? prevStats.totalRevenueMmk : Math.round((prevStats.totalRevenueUsd || 0) * 700);
+  const deltaMmk = typeof addedRevenueMmk === 'number' ? Math.round(addedRevenueMmk) : Math.round((addedRevenueUsd || 0) * 700);
   return {
     totalRevenueUsd: Number((Math.max(0, prevStats.totalRevenueUsd + addedRevenueUsd)).toFixed(2)),
+    totalRevenueMmk: Math.max(0, prevMmk + deltaMmk),
     totalOrders: Math.max(0, prevStats.totalOrders + 1),
     activeProducts: Math.max(0, productCount),
     completedRate: computeCompletedRate(orders, prevStats.completedRate),

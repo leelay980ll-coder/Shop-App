@@ -4,6 +4,7 @@ export interface ProductItem {
   name: string;
   subtitle: string;
   priceUsd: number;
+  priceMmk?: number;
   priceTon: number;
   priceCoins: number;
   badge?: string;
@@ -23,6 +24,7 @@ export interface OrderRecord {
   buyerTelegramId: string;
   targetUsernameOrNumber: string;
   amountUsd: number;
+  amountMmk?: number;
   amountTon: number;
   amountCoins: number;
   paymentMethod: 'coin' | 'ton' | 'usdt' | 'telegram-stars';
@@ -33,6 +35,7 @@ export interface OrderRecord {
 
 export interface StoreStats {
   totalRevenueUsd: number;
+  totalRevenueMmk?: number;
   totalOrders: number;
   activeProducts: number;
   completedRate: number;

@@ -7,6 +7,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { getTranslations } from '../utils/i18n';
+import { formatMmk, getProductMmk } from '../utils/storeConfig';
 import type { AppLanguage, OrderRecord, ProductItem, UserProfile } from '../types';
 
 interface CheckoutModalProps {
@@ -22,6 +23,7 @@ interface CheckoutModalProps {
     buyerTelegramId: string;
     targetUsernameOrNumber: string;
     amountUsd: number;
+    amountMmk?: number;
     amountTon: number;
     amountCoins: number;
     paymentMethod: 'coin' | 'ton' | 'usdt' | 'telegram-stars';
@@ -68,6 +70,7 @@ export function CheckoutModal({
       buyerTelegramId: userProfile.telegramId,
       targetUsernameOrNumber: targetAccount || `@${userProfile.username}`,
       amountUsd: product.priceUsd,
+      amountMmk: getProductMmk(product),
       amountTon: product.priceTon,
       amountCoins: product.priceCoins,
       paymentMethod: 'coin',
@@ -162,7 +165,7 @@ export function CheckoutModal({
                 </div>
                 <div className="text-right shrink-0">
                   <p className="font-mono text-base font-bold text-amber-300">{product.priceCoins} Coins</p>
-                  <p className="font-mono text-xs text-slate-400">${product.priceUsd.toFixed(2)}</p>
+                  <p className="font-mono text-xs text-slate-400">{formatMmk(getProductMmk(product))}</p>
                 </div>
               </div>
 

@@ -26,6 +26,7 @@ import {
 import {
   addBannedUser,
   coinsToEstimatedUsd,
+  coinsToMmk,
   computeCompletedRate,
   computeUpdatedStatsAfterOrder,
   removeBannedUser,
@@ -662,6 +663,7 @@ export function useStoreData() {
               buyerTelegramUsername: co.buyerUsername || String(co.buyerTgId),
               targetUsernameOrNumber: co.targetInfo || '',
               amountUsd: Number(co.amountUsd) || 0,
+              amountMmk: coinsToMmk(Number(co.amountCoins) || 0),
               amountTon: 0,
               amountCoins: Number(co.amountCoins) || 0,
               paymentMethod: 'coin',
@@ -932,6 +934,7 @@ export function useStoreData() {
       setWalletDb(txResult.state);
 
       const usdValue = isCredit ? coinsToEstimatedUsd(absCoins) : 0;
+      const mmkValue = isCredit ? coinsToMmk(absCoins) : 0;
       const coinOrder: OrderRecord = {
         id: `ord-coin-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
         orderNumber,
@@ -944,6 +947,7 @@ export function useStoreData() {
         buyerTelegramId: tgId,
         targetUsernameOrNumber: `@${cleanUser}`,
         amountUsd: usdValue,
+        amountMmk: mmkValue,
         amountTon: 0,
         amountCoins: absCoins,
         paymentMethod: 'coin',
@@ -957,7 +961,7 @@ export function useStoreData() {
       const nextOrders = [coinOrder, ...orders];
       setOrders(nextOrders);
       setStats((prev) =>
-        computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
+        computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length, mmkValue)
       );
 
       if (hasTgCloudServerless() && /^\d+$/.test(tgId)) {
@@ -1057,6 +1061,7 @@ export function useStoreData() {
           buyerTelegramId: target.buyerTelegramId,
           targetUsernameOrNumber: `@${target.buyerTelegramUsername} (${target.priceKyat.toLocaleString()} Ks)`,
           amountUsd: usdValue,
+          amountMmk: Math.round(target.priceKyat || coinsToMmk(target.coins)),
           amountTon: 0,
           amountCoins: target.coins,
           paymentMethod: 'coin',
@@ -1068,7 +1073,7 @@ export function useStoreData() {
         const nextOrders = [topupOrder, ...orders];
         setOrders(nextOrders);
         setStats((prev) =>
-          computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length)
+          computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length, Math.round(target.priceKyat || coinsToMmk(target.coins)))
         );
       }
 
@@ -1136,7 +1141,7 @@ export function useStoreData() {
       const nextOrders = [order, ...orders];
       setOrders(nextOrders);
       setStats((prev) =>
-        computeUpdatedStatsAfterOrder(prev, nextOrders, order.amountUsd, products.length)
+        computeUpdatedStatsAfterOrder(prev, nextOrders, order.amountUsd, products.length, order.amountMmk && order.amountMmk > 0 ? Math.round(order.amountMmk) : coinsToMmk(order.amountCoins))
       );
       return order;
     },

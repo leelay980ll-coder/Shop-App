@@ -6,6 +6,9 @@ import {
   DEFAULT_STORE_CATEGORIES,
   addBannedUser,
   coinsToEstimatedUsd,
+  coinsToMmk,
+  formatMmk,
+  mmkToCoins,
   computeCompletedRate,
   computeUpdatedStatsAfterOrder,
   formatPaymentAccountDisplay,
@@ -25,6 +28,7 @@ import { getTranslations } from './i18n';
 
 const sampleStats = {
   totalRevenueUsd: 123.45,
+  totalRevenueMmk: 86415,
   totalOrders: 12,
   activeProducts: 6,
   completedRate: 99.1,
@@ -38,7 +42,7 @@ test('resolveLocalizedLabel switches cleanly between Burmese and English with fa
 });
 
 test('resolveOwnerStatValue uses live builtin metrics unless owner overrides value', () => {
-  assert.equal(resolveOwnerStatValue(DEFAULT_OWNER_STATS_ITEMS[0], sampleStats, 9), '$123.45');
+  assert.equal(resolveOwnerStatValue(DEFAULT_OWNER_STATS_ITEMS[0], sampleStats, 9), '86,415 MMK');
   assert.equal(resolveOwnerStatValue(DEFAULT_OWNER_STATS_ITEMS[1], sampleStats, 9), '12');
   assert.equal(resolveOwnerStatValue(DEFAULT_OWNER_STATS_ITEMS[2], sampleStats, 9), '9');
   assert.equal(resolveOwnerStatValue(DEFAULT_OWNER_STATS_ITEMS[3], sampleStats, 9), '99.1%');

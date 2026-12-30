@@ -33,7 +33,14 @@ import { getTranslations } from '../utils/i18n';
 import { compressImageFile } from '../utils/localDb';
 import { countPendingTopups } from '../utils/topupLogic';
 import {
+  COIN_MMK_RATE_COINS,
+  COIN_MMK_RATE_VALUE,
   DEFAULT_OWNER_STATS_ITEMS,
+  coinsToEstimatedUsd,
+  formatMmk,
+  getOrderMmk,
+  getProductMmk,
+  mmkToCoins,
   DEFAULT_PAYMENT_ACCOUNTS,
   DEFAULT_STORE_CATEGORIES,
   getEffectiveCoinPackages,
@@ -246,7 +253,7 @@ export function OwnerDashboard({
   // New product form state
   const [name, setName] = useState('');
   const [subtitle, setSubtitle] = useState('');
-  const [priceUsd, setPriceUsd] = useState('15.00');
+  const [priceMmk, setPriceMmk] = useState('3500');
   const [priceTon] = useState('2.5');
   const [category, setCategory] = useState<ProductItem['category']>('telegram');
   const [badge, setBadge] = useState('');
@@ -465,9 +472,10 @@ export function OwnerDashboard({
     onAddProduct({
       name,
       subtitle: subtitle || 'Official Telegram Asset',
-      priceUsd: parseFloat(priceUsd) || 10,
+      priceUsd: coinsToEstimatedUsd(Math.max(1, mmkToCoins(Math.round(parseFloat(priceMmk) || COIN_MMK_RATE_VALUE)))),
+      priceMmk: Math.max(0, Math.round(parseFloat(priceMmk) || COIN_MMK_RATE_VALUE)),
       priceTon: parseFloat(priceTon) || 2,
-      priceCoins: Math.round((parseFloat(priceUsd) || 10) * 20),
+      priceCoins: Math.max(1, mmkToCoins(Math.round(parseFloat(priceMmk) || COIN_MMK_RATE_VALUE))),
       category,
       badge: badge.trim() || undefined,
       popular: false,
@@ -927,7 +935,7 @@ export function OwnerDashboard({
                     <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
                       <div className="text-left sm:text-right">
                         <p className="font-mono text-sm font-bold text-amber-300">{ord.amountCoins} Coins</p>
-                        <p className="font-mono text-xs text-slate-400">${ord.amountUsd.toFixed(2)}</p>
+                        <p className="font-mono text-xs text-slate-400">{formatMmk(getOrderMmk(ord))}</p>
                       </div>
 
                       <div className="flex items-center gap-1.5">
@@ -1665,7 +1673,7 @@ export function OwnerDashboard({
                   <div className="flex items-center gap-4 shrink-0">
                     <div className="text-right">
                       <p className="font-mono text-sm font-bold text-amber-300">{item.priceCoins} Coins</p>
-                      <p className="font-mono text-xs text-slate-400">${item.priceUsd.toFixed(2)}</p>
+                      <p className="font-mono text-xs text-slate-400">{formatMmk(getProductMmk(item))}</p>
                     </div>
                     <button
                       type="button"
@@ -1700,13 +1708,15 @@ export function OwnerDashboard({
                   <label className="block text-xs font-medium text-slate-300">{t.ownerAddPriceLabel}</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="100"
+                    min="0"
                     required
-                    value={priceUsd}
-                    onChange={(e) => setPriceUsd(e.target.value)}
-                    placeholder="15.00"
+                    value={priceMmk}
+                    onChange={(e) => setPriceMmk(e.target.value)}
+                    placeholder="3500"
                     className="w-full rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 font-mono text-sm text-white focus:border-cyan-500 focus:outline-none"
                   />
+                  <p className="text-[11px] font-mono text-amber-300/90">≈ {Math.max(1, mmkToCoins(parseFloat(priceMmk) || 0)).toLocaleString('en-US')} Coins ({COIN_MMK_RATE_COINS} Coins = {formatMmk(COIN_MMK_RATE_VALUE)})</p>
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-300">{t.ownerAddCategoryLabel}</label>

@@ -31,7 +31,10 @@ import { LoginPage } from './components/LoginPage';
 import { ShopLogo } from './components/ShopLogo';
 import { getTranslations } from './utils/i18n';
 import {
+  formatMmk,
   getEffectiveStoreCategories,
+  getOrderMmk,
+  getProductMmk,
   isUserBanned,
   normalizeSupportLink,
   resolveLocalizedLabel,
@@ -753,7 +756,7 @@ export default function App() {
                           <Coins className="h-4 w-4" /> {item.priceCoins}
                         </p>
                         <p className="font-mono text-[11px] text-slate-400">
-                          {t.coinsLabel} (${item.priceUsd.toFixed(2)})
+                          {t.coinsLabel} ({formatMmk(getProductMmk(item))})
                         </p>
                       </div>
 
@@ -835,7 +838,7 @@ export default function App() {
                     <p className="flex items-center justify-end gap-1 font-mono text-sm font-bold text-amber-300">
                       <Coins className="h-3.5 w-3.5" /> {ord.amountCoins} {t.coinsLabel}
                     </p>
-                    <p className="font-mono text-xs text-slate-400">${ord.amountUsd.toFixed(2)}</p>
+                    <p className="font-mono text-xs text-slate-400">{formatMmk(getOrderMmk(ord))}</p>
                   </div>
                 </div>
               ))
