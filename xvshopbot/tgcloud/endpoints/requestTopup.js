@@ -1,62 +1,44 @@
-import { EndpointError, tasks } from 'sdk';
-import { buildMarkdownTable, escapeHtml, formatMmk } from '../lib/formatters.js';
-import { createTopupSubmission, upsertTelegramUser } from '../lib/storeService.js';
+import { api, db, EndpointError } from 'sdk';
+import { eq } from 'sdk/db';
+import { botUsers } from '../schema.js';
+import {
+  getCallerInfo, getMiniAppStore, getTopupsList, isCallerBanned,
+  sanitizeText, sanitizeTopupRecord, saveTopupsList,
+} from '../lib/miniappStore.js';
 
 export default async function (input, ctx) {
-  const tgUser = ctx?.initData?.user;
-  if (!tgUser || !tgUser.id) {
-    throw new EndpointError('Telegram authentication required', { code: 'UNAUTHORIZED' });
+  const caller = await getCallerInfo(ctx);
+  if (!caller) throw new EndpointError('Telegram user verification required', { code: 'UNAUTHORIZED' });
+  const store = await getMiniAppStore();
+  if (isCallerBanned(caller, store.storeConfig.bannedUsers)) {
+    throw new EndpointError('This account is banned from the store', { code: 'USER_BANNED' });
   }
-
-  const packageSlug = String(input?.packageSlug || '').trim();
-  const providerSlug = String(input?.providerSlug || '').trim();
-  const transactionRef = String(input?.transactionRef || '').trim();
-
-  if (!packageSlug || !providerSlug || transactionRef.length < 3) {
-    throw new EndpointError('Package, provider, and transaction reference are required', {
-      code: 'INVALID_INPUT',
-    });
-  }
-
-  const botUser = await upsertTelegramUser(tgUser);
-  const res = await createTopupSubmission({
-    buyerTgId: botUser.tgId,
-    packageSlug,
-    providerSlug,
-    transactionRef,
+  const transactionRef = sanitizeText(String(input?.transactionRef || ''), 120);
+  if (!transactionRef) throw new EndpointError('Transaction reference is required', { code: 'BAD_REQUEST' });
+  const coins = Math.round(Number(input?.coins) || 0);
+  const priceKyat = Math.round(Number(input?.priceKyat) || 0);
+  if (coins <= 0 || priceKyat < 0) throw new EndpointError('Invalid coin package', { code: 'BAD_REQUEST' });
+  const req = sanitizeTopupRecord({
+    id: sanitizeText(String(input?.id || `top-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`), 80),
+    requestNumber: sanitizeText(String(input?.requestNumber || ''), 60) || `TOP-${Math.floor(10000 + Math.random() * 90000)}`,
+    buyerUserKey: `id:${caller.tgId}`, buyerTelegramId: String(caller.tgId),
+    buyerTelegramUsername: caller.username || String(caller.tgId), buyerFullName: caller.fullName,
+    coins, priceKyat, provider: sanitizeText(String(input?.provider || 'kpay'), 60),
+    transactionRef, status: 'pending', createdAt: new Date().toISOString(),
   });
-
-  if (!res.ok) {
-    throw new EndpointError('Unable to submit top-up request', { code: res.error });
-  }
-
+  const existing = await getTopupsList();
+  await saveTopupsList(existing.some((r) => r.id === req.id) ? existing : [req, ...existing]);
   try {
-    await tasks.enqueue('notifyOwners', {
-      markdown: [
-        `# 💳 Mini App Top-up (${res.request.requestNumber})`,
-        '',
-        buildMarkdownTable(
-          ['Field', 'Detail'],
-          [
-            ['Buyer', `${botUser.fullName} (@${botUser.username || botUser.tgId})`],
-            ['Coins', `+${res.request.coins} 🪙`],
-            ['Amount', formatMmk(res.request.priceKyat)],
-            ['Provider', res.request.provider],
-            ['Tx Ref', res.request.transactionRef],
-          ]
-        ),
-      ].join('\n'),
-      html: `<b>💳 Top-up #${escapeHtml(res.request.requestNumber)}</b>\n+${res.request.coins} Coins | ${escapeHtml(res.request.provider)}`,
-      inlineKeyboard: [
-        [
-          { text: '✅ Approve & Add Coins', callback_data: `approve_topup:${res.request.id}` },
-          { text: '❌ Reject', callback_data: `reject_topup:${res.request.id}` },
-        ],
-      ],
-    });
-  } catch {
-    /* non-blocking notification */
-  }
-
-  return { request: res.request };
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const owners = await db.select().from(botUsers).where(eq(botUsers.isOwner, true)).all();
+    const who = caller.username ? `@${caller.username}` : caller.fullName;
+    for (const owner of owners) {
+      await api.sendMessage({
+        chat_id: owner.tgId,
+        text: `💰 <b>New Coin Top-up Request #${esc(req.requestNumber)}</b>\n👤 ${esc(who)}\n🪙 +${req.coins} Coins (${req.priceKyat.toLocaleString()} MMK)\n💳 ${esc(req.provider.toUpperCase())} · Ref: <code>${esc(req.transactionRef)}</code>`,
+        parse_mode: 'HTML',
+      });
+    }
+  } catch {}
+  return { ok: true, request: req };
 }

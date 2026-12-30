@@ -1,59 +1,50 @@
 import { EndpointError } from 'sdk';
 import {
-  ensureStoreSeeded,
-  getStatsSummary,
-  getStoreConfig,
-  listActivePaymentAccounts,
-  listActiveProducts,
-  listAllUsers,
-  listCoinLedger,
-  listCoinPackages,
-  listOrdersForUser,
-  listPendingTopups,
-  listRecentOrders,
-  upsertTelegramUser,
-} from '../lib/storeService.js';
+  findWalletInMap, getCallerInfo, getMiniAppMedia, getMiniAppStore,
+  getOrdersList, getOwnerSecretHash, getTopupsList, getWalletDb, isRecordOwnedByCaller,
+} from '../lib/miniappStore.js';
 
-export default async function (_input, ctx) {
-  const tgUser = ctx?.initData?.user;
-  if (!tgUser || !tgUser.id) {
-    throw new EndpointError('Telegram authentication required', { code: 'UNAUTHORIZED' });
-  }
-
-  await ensureStoreSeeded();
-  const botUser = await upsertTelegramUser(tgUser);
-  const [
-    settings,
-    products,
-    coinPackages,
-    paymentAccounts,
-    stats,
-    userOrders,
-    userLedger,
-    allUsers,
-    pendingTopups,
-  ] = await Promise.all([
-    getStoreConfig(),
-    listActiveProducts('all'),
-    listCoinPackages(),
-    listActivePaymentAccounts(),
-    getStatsSummary(),
-    botUser.isOwner ? listRecentOrders(50) : listOrdersForUser(botUser.tgId, 30),
-    botUser.isOwner ? listCoinLedger(null, 50) : listCoinLedger(botUser.tgId, 30),
-    botUser.isOwner ? listAllUsers() : Promise.resolve([]),
-    botUser.isOwner ? listPendingTopups(30) : Promise.resolve([]),
+export default async function (input, ctx) {
+  const caller = await getCallerInfo(ctx);
+  if (!caller) throw new EndpointError('Telegram user verification required', { code: 'UNAUTHORIZED' });
+  const [store, media, walletDb, orders, topups] = await Promise.all([
+    getMiniAppStore(), getMiniAppMedia(), getWalletDb(), getOrdersList(), getTopupsList(),
   ]);
-
+  const mergedStoreConfig = {
+    ...store.storeConfig,
+    storeLogoImageUrl: media.storeLogoImageUrl || store.storeConfig.storeLogoImageUrl || '',
+    wallpaperImageUrl: media.wallpaperImageUrl || store.storeConfig.wallpaperImageUrl || '',
+    loginBgImageUrl: media.loginBgImageUrl || store.storeConfig.loginBgImageUrl || '',
+  };
+  const callerWallet = findWalletInMap(walletDb.wallets, { telegramId: caller.tgId, username: caller.username });
+  const userPayload = {
+    tgId: caller.tgId, username: caller.username, fullName: caller.fullName,
+    balanceCoins: Math.max(0, Number(callerWallet?.balanceCoins || 0)),
+    balanceTon: Number(callerWallet?.balanceTon || 0),
+    balanceStars: Number(callerWallet?.balanceStars || 0),
+    isOwner: caller.isOwner,
+  };
+  if (caller.isOwner) {
+    const ownerPasswordHash = await getOwnerSecretHash();
+    const usersList = Object.values(walletDb.wallets).map((w) => ({
+      userKey: w.userKey, tgId: Number(w.telegramId) || 0, telegramId: w.telegramId || '',
+      username: w.username || '', fullName: w.fullName || '',
+      balanceCoins: Math.max(0, Number(w.balanceCoins || 0)),
+      balanceTon: Number(w.balanceTon || 0), balanceStars: Number(w.balanceStars || 0),
+      updatedAt: w.updatedAt || new Date().toISOString(),
+    }));
+    return {
+      initialized: store.initialized, updatedAt: store.updatedAt, storeConfig: mergedStoreConfig,
+      products: store.products, stats: store.stats, user: userPayload, users: usersList,
+      orders, topupRequests: topups, coinLedger: walletDb.ledger,
+      ownerPasswordHash: ownerPasswordHash || undefined,
+    };
+  }
   return {
-    user: botUser,
-    users: allUsers,
-    coinLedger: userLedger,
-    topupRequests: pendingTopups,
-    settings,
-    products,
-    coinPackages,
-    paymentAccounts,
-    stats,
-    orders: userOrders,
+    initialized: store.initialized, updatedAt: store.updatedAt, storeConfig: mergedStoreConfig,
+    products: store.products, stats: store.stats, user: userPayload,
+    orders: orders.filter((o) => isRecordOwnedByCaller(o, caller)),
+    topupRequests: topups.filter((r) => isRecordOwnedByCaller(r, caller)),
+    coinLedger: walletDb.ledger.filter((e) => isRecordOwnedByCaller(e, caller)),
   };
 }

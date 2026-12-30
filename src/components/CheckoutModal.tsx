@@ -17,6 +17,7 @@ interface CheckoutModalProps {
   onClose: () => void;
   onDeductCoins: (coins: number) => boolean;
   onCompleteOrder: (orderData: {
+    productId?: string;
     productName: string;
     category: string;
     buyerTelegramUsername: string;
@@ -64,6 +65,7 @@ export function CheckoutModal({
     }
 
     const created = onCompleteOrder({
+      productId: product.id,
       productName: product.name,
       category: product.category,
       buyerTelegramUsername: userProfile.username,

@@ -345,6 +345,17 @@ export function useStoreData() {
   walletDbRef.current = walletDb;
 
   const [storeConfig, setStoreConfig] = useState<StoreConfigSlice>(() => loadInitialStoreConfig());
+  const storeConfigRef = useRef<StoreConfigSlice>(storeConfig); storeConfigRef.current = storeConfig;
+  const productsRef = useRef<ProductItem[]>(products); productsRef.current = products;
+  const ordersRef = useRef<OrderRecord[]>(orders); ordersRef.current = orders;
+  const topupRequestsRef = useRef<TopupRequest[]>(topupRequests); topupRequestsRef.current = topupRequests;
+  const statsRef = useRef<StoreStats>(stats); statsRef.current = stats;
+  const cloudIsOwnerRef = useRef(false);
+  const cloudInitializedRef = useRef(false);
+  const bootstrapStartedRef = useRef(false);
+  const [idbHydrated, setIdbHydrated] = useState(false);
+  const [cloudCheckVersion, setCloudCheckVersion] = useState(0);
+  const [serverlessReady, setServerlessReady] = useState(() => hasTgCloudServerless());
   const [userPrefsByUser, setUserPrefsByUser] = useState<Record<string, UserPersonalSettings>>(() =>
     loadInitialUserPrefsDb()
   );
@@ -525,6 +536,7 @@ export function useStoreData() {
         }));
       }
 
+      setIdbHydrated(true);
       if (idbFull) {
         if (
           Object.keys(walletDbRef.current.wallets).length === 0 &&
@@ -556,134 +568,80 @@ export function useStoreData() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync live per-user database from Telegram Serverless (`tgcloud`) when inside Bot Mini App
-  useEffect(() => {
+  const syncFromCloud = useCallback(async (isActiveRef?: { current: boolean }) => {
     if (!hasTgCloudServerless()) return;
-    let active = true;
+    const res = await callTgCloudEndpoint<any>('getStoreState', {});
+    if ((isActiveRef && !isActiveRef.current) || !res.ok || !res.data) return;
+    const cloud = res.data, isOwner = Boolean(cloud.user?.isOwner);
+    cloudIsOwnerRef.current = isOwner; cloudInitializedRef.current = Boolean(cloud.initialized);
+    if (cloud.initialized) {
+      if (cloud.storeConfig && typeof cloud.storeConfig === 'object') {
+        const inc = cloud.storeConfig;
+        setStoreConfig((p) => ({ ...p, ...inc, ownerPasswordHash: isOwner ? cloud.ownerPasswordHash || p.ownerPasswordHash : p.ownerPasswordHash }));
+        if (typeof inc.storeLogoImageUrl === 'string') void saveMediaImage('shop_logo', inc.storeLogoImageUrl.startsWith('data:') ? inc.storeLogoImageUrl : '');
+        if (typeof inc.wallpaperImageUrl === 'string') void saveMediaImage('wallpaper', inc.wallpaperImageUrl.startsWith('data:') ? inc.wallpaperImageUrl : '');
+        if (typeof inc.loginBgImageUrl === 'string') void saveMediaImage('login_bg', inc.loginBgImageUrl.startsWith('data:') ? inc.loginBgImageUrl : '');
+      } else if (isOwner && cloud.ownerPasswordHash) setStoreConfig((p) => ({ ...p, ownerPasswordHash: cloud.ownerPasswordHash }));
+      if (Array.isArray(cloud.products)) setProducts(cloud.products);
+      if (cloud.stats && typeof cloud.stats === 'object') setStats(cloud.stats);
+    }
+    setWalletDb((prev) => {
+      const nextWallets: WalletDbState['wallets'] = isOwner ? { ...prev.wallets } : {};
+      const upsert = (u: any) => {
+        const tgId = String(u.telegramId || u.tgId || '').trim(); if (!tgId && !u.username) return;
+        const key = u.userKey || (tgId ? 'id:' + tgId : 'u:' + String(u.username).toLowerCase()), ex = prev.wallets[key];
+        nextWallets[key] = { userKey: key, telegramId: tgId, username: u.username || ex?.username || tgId, fullName: u.fullName || ex?.fullName || ('User ' + tgId), balanceCoins: Math.max(0, Number(u.balanceCoins ?? ex?.balanceCoins ?? 0)), balanceTon: Number(u.balanceTon ?? ex?.balanceTon ?? 0), balanceStars: Number(u.balanceStars ?? ex?.balanceStars ?? 0), updatedAt: u.updatedAt || new Date().toISOString() };
+      };
+      if (Array.isArray(cloud.users)) cloud.users.forEach(upsert);
+      if (cloud.user) upsert(cloud.user);
+      const ledger: CoinLedgerEntry[] = Array.isArray(cloud.coinLedger) ? cloud.coinLedger.map((e: any) => {
+        const tid = String(e.telegramId || e.tgId || ''), uk = e.userKey || (tid ? 'id:' + tid : 'guest');
+        return { id: String(e.id), txKey: e.txKey, userKey: uk, telegramId: tid, username: e.username || nextWallets[uk]?.username || tid, delta: +e.delta || 0, balanceBefore: +e.balanceBefore || 0, balanceAfter: +e.balanceAfter || 0, kind: e.kind, refId: e.refId, note: e.note, createdAt: e.createdAt ? String(e.createdAt) : new Date().toISOString() };
+      }) : [];
+      return cloud.initialized || !isOwner ? { wallets: nextWallets, ledger } : { wallets: Object.keys(nextWallets).length ? { ...prev.wallets, ...nextWallets } : prev.wallets, ledger: ledger.length ? ledger : prev.ledger };
+    });
+    if (Array.isArray(cloud.orders)) {
+      const norm: OrderRecord[] = cloud.orders.filter((o: any) => o?.orderNumber && o?.productName).map((o: any) => ({
+        id: String(o.id || ('cloud-ord-' + o.orderNumber)), orderNumber: String(o.orderNumber), productName: String(o.productName), category: String(o.category || 'telegram'),
+        buyerUserKey: o.buyerUserKey || (o.buyerTelegramId || o.buyerTgId ? 'id:' + (o.buyerTelegramId || o.buyerTgId) : undefined),
+        buyerTelegramId: String(o.buyerTelegramId || o.buyerTgId || ''), buyerTelegramUsername: String(o.buyerTelegramUsername || o.buyerUsername || o.buyerTelegramId || o.buyerTgId || ''),
+        targetUsernameOrNumber: String(o.targetUsernameOrNumber || o.targetInfo || ''), amountUsd: +o.amountUsd || 0,
+        amountMmk: typeof o.amountMmk === 'number' && o.amountMmk > 0 ? Math.round(o.amountMmk) : coinsToMmk(+o.amountCoins || 0),
+        amountTon: +o.amountTon || 0, amountCoins: +o.amountCoins || 0, paymentMethod: o.paymentMethod || 'coin',
+        status: o.status || 'pending', createdAt: o.createdAt ? String(o.createdAt) : new Date().toISOString(), notes: o.notes || '',
+      }));
+      if (cloud.initialized || !isOwner || norm.length > 0) setOrders(norm);
+    }
+    if (Array.isArray(cloud.topupRequests) && (cloud.initialized || !isOwner || cloud.topupRequests.length > 0)) setTopupRequests(cloud.topupRequests);
+    if (!cloud.initialized && isOwner) setCloudCheckVersion((v) => v + 1);
+  }, []);
 
-    (async () => {
-      interface CloudStatePayload {
-        user?: { tgId: number; username?: string; fullName?: string; balanceCoins?: number; isOwner?: boolean };
-        users?: Array<{ tgId: number; username?: string; fullName?: string; balanceCoins?: number }>;
-        coinLedger?: Array<{
-          id: number;
-          txKey: string;
-          tgId: number;
-          delta: number;
-          balanceBefore: number;
-          balanceAfter: number;
-          kind: CoinLedgerEntry['kind'];
-          refId?: string;
-          note?: string;
-          createdAt?: string | number;
-        }>;
-        orders?: Array<{
-          id: number;
-          orderNumber: string;
-          buyerTgId: number;
-          buyerUsername?: string;
-          productName: string;
-          category: string;
-          amountCoins: number;
-          amountUsd: number;
-          targetInfo: string;
-          status: OrderRecord['status'];
-          notes?: string;
-          createdAt?: string;
-        }>;
-      }
+  useEffect(() => {
+    if (!serverlessReady && !hasTgCloudServerless()) return;
+    const isActiveRef = { current: true }; void syncFromCloud(isActiveRef);
+    const onVis = () => { if (document.visibilityState === 'visible') void syncFromCloud(isActiveRef); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { isActiveRef.current = false; document.removeEventListener('visibilitychange', onVis); };
+  }, [activeIdentity.telegramId, serverlessReady, syncFromCloud]);
 
-      const res = await callTgCloudEndpoint<CloudStatePayload>('getStoreState', {});
-      if (!active || !res.ok || !res.data) return;
-
-      const cloud = res.data;
-      setWalletDb((prev) => {
-        const nextWallets = { ...prev.wallets };
-        const upsertCloudUser = (u: {
-          tgId: number;
-          username?: string;
-          fullName?: string;
-          balanceCoins?: number;
-        }) => {
-          const tgId = String(u.tgId);
-          const key = `id:${tgId}`;
-          const existing = nextWallets[key];
-          nextWallets[key] = {
-            userKey: key,
-            telegramId: tgId,
-            username: u.username || existing?.username || tgId,
-            fullName: u.fullName || existing?.fullName || `User ${tgId}`,
-            balanceCoins: Math.max(0, Number(u.balanceCoins ?? existing?.balanceCoins ?? 0)),
-            balanceTon: existing?.balanceTon ?? 0,
-            balanceStars: existing?.balanceStars ?? 0,
-            updatedAt: new Date().toISOString(),
-          };
-        };
-
-        if (cloud.user) upsertCloudUser(cloud.user);
-        if (Array.isArray(cloud.users)) {
-          for (const u of cloud.users) upsertCloudUser(u);
-        }
-
-        const cloudLedger: CoinLedgerEntry[] = Array.isArray(cloud.coinLedger)
-          ? cloud.coinLedger.map((entry) => ({
-              id: `cloud-${entry.id}`,
-              txKey: entry.txKey,
-              userKey: `id:${entry.tgId}`,
-              telegramId: String(entry.tgId),
-              username: nextWallets[`id:${entry.tgId}`]?.username || String(entry.tgId),
-              delta: entry.delta,
-              balanceBefore: entry.balanceBefore,
-              balanceAfter: entry.balanceAfter,
-              kind: entry.kind,
-              refId: entry.refId,
-              note: entry.note,
-              createdAt: entry.createdAt ? String(entry.createdAt) : new Date().toISOString(),
-            }))
-          : prev.ledger;
-
-        return {
-          wallets: nextWallets,
-          ledger: cloudLedger.length > 0 ? cloudLedger : prev.ledger,
-        };
-      });
-
-      if (Array.isArray(cloud.orders) && cloud.orders.length > 0) {
-        setOrders((prev) => {
-          const existingNumbers = new Set(prev.map((o) => o.orderNumber));
-          const mergedFromCloud: OrderRecord[] = cloud.orders!
-            .filter((co) => !existingNumbers.has(co.orderNumber))
-            .map((co) => ({
-              id: `cloud-ord-${co.id}`,
-              orderNumber: co.orderNumber,
-              productName: co.productName,
-              category: co.category,
-              buyerUserKey: `id:${co.buyerTgId}`,
-              buyerTelegramId: String(co.buyerTgId),
-              buyerTelegramUsername: co.buyerUsername || String(co.buyerTgId),
-              targetUsernameOrNumber: co.targetInfo || '',
-              amountUsd: Number(co.amountUsd) || 0,
-              amountMmk: coinsToMmk(Number(co.amountCoins) || 0),
-              amountTon: 0,
-              amountCoins: Number(co.amountCoins) || 0,
-              paymentMethod: 'coin',
-              status: co.status || 'pending',
-              createdAt: co.createdAt ? String(co.createdAt) : new Date().toISOString(),
-              notes: co.notes || '',
-            }));
-          return mergedFromCloud.length > 0 ? [...mergedFromCloud, ...prev] : prev;
+  useEffect(() => {
+    if (!idbHydrated || !cloudIsOwnerRef.current || cloudInitializedRef.current || bootstrapStartedRef.current || !hasTgCloudServerless()) return;
+    bootstrapStartedRef.current = true;
+    const { ownerPasswordHash, storeLogoImageUrl, wallpaperImageUrl, loginBgImageUrl, ...publicConfig } = storeConfigRef.current;
+    void callTgCloudEndpoint<any>('ownerAction', { action: 'bootstrap_store', storeConfig: publicConfig, products: productsRef.current, stats: statsRef.current, ownerPasswordHash, orders: ordersRef.current, topupRequests: topupRequestsRef.current, walletDb: walletDbRef.current }).then((res) => {
+      if (res.ok && res.data?.ok) {
+        cloudInitializedRef.current = true;
+        ([['storeLogoImageUrl', storeLogoImageUrl], ['wallpaperImageUrl', wallpaperImageUrl], ['loginBgImageUrl', loginBgImageUrl]] as const).forEach(([k, v]) => {
+          if (v && v.trim()) void callTgCloudEndpoint('ownerAction', { action: 'update_store_config', storeConfig: {}, mediaPatch: { [k]: v } });
         });
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [activeIdentity.telegramId]);
+      } else bootstrapStartedRef.current = false;
+    });
+  }, [idbHydrated, cloudCheckVersion]);
 
   // Check Telegram initDataUnsafe after mount (with brief retry for slow Android WebViews)
   useEffect(() => {
     const syncTgUser = (): boolean => {
+      if (hasTgCloudServerless()) setServerlessReady(true);
       const rawTgUser = readTelegramUser();
       if (!hasRealTelegramUser(rawTgUser)) return false;
       const tgUser = extractTelegramUser(rawTgUser);
@@ -708,14 +666,14 @@ export function useStoreData() {
           photoUrl: nextPhoto,
         };
       });
-      return true;
+      return hasTgCloudServerless();
     };
 
     if (syncTgUser()) return;
     let attempts = 0;
     const timer = window.setInterval(() => {
       attempts += 1;
-      if (syncTgUser() || attempts >= 8) {
+      if (syncTgUser() || attempts >= 10) {
         window.clearInterval(timer);
       }
     }, 150);
@@ -825,6 +783,14 @@ export function useStoreData() {
       }
       if (Object.keys(configPatch).length > 0) {
         setStoreConfig((prev) => ({ ...prev, ...configPatch }));
+        if (hasTgCloudServerless() && cloudIsOwnerRef.current) {
+          const { ownerPasswordHash, storeLogoImageUrl, wallpaperImageUrl, loginBgImageUrl, ...publicPatch } = configPatch;
+          const mediaPatch: Record<string, string> = {};
+          if ('storeLogoImageUrl' in configPatch) mediaPatch.storeLogoImageUrl = storeLogoImageUrl ?? '';
+          if ('wallpaperImageUrl' in configPatch) mediaPatch.wallpaperImageUrl = wallpaperImageUrl ?? '';
+          if ('loginBgImageUrl' in configPatch) mediaPatch.loginBgImageUrl = loginBgImageUrl ?? '';
+          void callTgCloudEndpoint('ownerAction', { action: 'update_store_config', storeConfig: publicPatch, mediaPatch: Object.keys(mediaPatch).length ? mediaPatch : undefined, ownerPasswordHash });
+        }
       }
 
       if ('wallpaperImageUrl' in updated) {
@@ -866,6 +832,7 @@ export function useStoreData() {
       });
       if (result.ok && result.nextHash) {
         setStoreConfig((prev) => ({ ...prev, ownerPasswordHash: result.nextHash }));
+        if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'set_owner_password_hash', ownerPasswordHash: result.nextHash });
       }
       return result;
     },
@@ -964,14 +931,7 @@ export function useStoreData() {
         computeUpdatedStatsAfterOrder(prev, nextOrders, usdValue, products.length, mmkValue)
       );
 
-      if (hasTgCloudServerless() && /^\d+$/.test(tgId)) {
-        void callTgCloudEndpoint('ownerAction', {
-          action: 'adjust_coins',
-          targetTgId: Number(tgId),
-          delta: safeDelta,
-          txKey,
-        });
-      }
+      if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'adjust_coins', targetTgId: tgId, targetUsername: cleanUser, targetFullName: target.fullName || cleanUser, delta: safeDelta, txKey, orderNumber, orderId: coinOrder.id });
     },
     [activeIdentity, orders, products.length]
   );
@@ -1014,6 +974,7 @@ export function useStoreData() {
         }),
       };
       setTopupRequests((prev) => [req, ...prev]);
+      if (hasTgCloudServerless()) void callTgCloudEndpoint('requestTopup', { id: req.id, requestNumber: req.requestNumber, coins: req.coins, priceKyat: req.priceKyat, provider: req.provider, transactionRef: req.transactionRef });
       return req;
     },
     [activeIdentity]
@@ -1078,6 +1039,7 @@ export function useStoreData() {
       }
 
       setTopupRequests((prev) => approveTopupInList(prev, requestId).updatedRequests);
+      if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'approve_topup', requestId });
       return true;
     },
     [topupRequests, orders, products.length]
@@ -1085,6 +1047,7 @@ export function useStoreData() {
 
   const rejectTopupRequest = useCallback((requestId: string, note?: string) => {
     setTopupRequests((prev) => rejectTopupInList(prev, requestId, note));
+    if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'reject_topup', requestId, note: note || '' });
   }, []);
 
   const banUser = useCallback(
@@ -1093,13 +1056,7 @@ export function useStoreData() {
         ...prev,
         bannedUsers: addBannedUser(prev.bannedUsers, input),
       }));
-      if (hasTgCloudServerless() && input.telegramId && /^\d+$/.test(input.telegramId.trim())) {
-        void callTgCloudEndpoint('ownerAction', {
-          action: 'ban_user',
-          targetTgId: Number(input.telegramId.trim()),
-          reason: input.reason || '',
-        });
-      }
+      if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'ban_user', targetTgId: input.telegramId?.trim() || '', username: input.username || '', fullName: input.fullName || '', reason: input.reason || '' });
     },
     []
   );
@@ -1110,18 +1067,13 @@ export function useStoreData() {
         ...prev,
         bannedUsers: removeBannedUser(prev.bannedUsers, target),
       }));
-      if (hasTgCloudServerless() && target.telegramId && /^\d+$/.test(target.telegramId.trim())) {
-        void callTgCloudEndpoint('ownerAction', {
-          action: 'unban_user',
-          targetTgId: Number(target.telegramId.trim()),
-        });
-      }
+      if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'unban_user', id: target.id || '', targetTgId: target.telegramId?.trim() || '', username: target.username || '' });
     },
     []
   );
 
   const addOrder = useCallback(
-    (newOrderData: Omit<OrderRecord, 'id' | 'orderNumber' | 'createdAt' | 'status'>) => {
+    (newOrderData: Omit<OrderRecord, 'id' | 'orderNumber' | 'createdAt' | 'status'> & { productId?: string }) => {
       const orderNumber = `TG-${Math.floor(10000 + Math.random() * 90000)}`;
       const buyerKey =
         newOrderData.buyerUserKey ||
@@ -1129,8 +1081,9 @@ export function useStoreData() {
           telegramId: newOrderData.buyerTelegramId || activeIdentity.telegramId,
           username: newOrderData.buyerTelegramUsername || activeIdentity.username,
         });
+      const { productId, ...orderFields } = newOrderData;
       const order: OrderRecord = {
-        ...newOrderData,
+        ...orderFields,
         buyerUserKey: buyerKey,
         id: `ord-${Date.now()}`,
         orderNumber,
@@ -1143,21 +1096,19 @@ export function useStoreData() {
       setStats((prev) =>
         computeUpdatedStatsAfterOrder(prev, nextOrders, order.amountUsd, products.length, order.amountMmk && order.amountMmk > 0 ? Math.round(order.amountMmk) : coinsToMmk(order.amountCoins))
       );
+      if (hasTgCloudServerless()) void callTgCloudEndpoint('submitStoreOrder', { productId: productId || '', productName: order.productName, orderId: order.id, orderNumber: order.orderNumber, targetUsernameOrNumber: order.targetUsernameOrNumber, notes: order.notes || '', txKey: 'purchase:' + (activeIdentity.telegramId || activeIdentity.username) + ':' + order.orderNumber }).then((res) => { if (!res.ok) void syncFromCloud(); });
       return order;
     },
-    [activeIdentity.telegramId, activeIdentity.username, orders, products.length]
+    [activeIdentity.telegramId, activeIdentity.username, orders, products.length, syncFromCloud]
   );
 
   const updateOrderStatus = useCallback(
     (orderId: string, status: OrderRecord['status'], notes?: string) => {
-      const nextOrders = orders.map((ord) =>
-        ord.id === orderId ? { ...ord, status, notes: notes ?? ord.notes } : ord
-      );
+      const matched = orders.find((ord) => ord.id === orderId);
+      const nextOrders = orders.map((ord) => (ord.id === orderId ? { ...ord, status, notes: notes ?? ord.notes } : ord));
       setOrders(nextOrders);
-      setStats((prev) => ({
-        ...prev,
-        completedRate: computeCompletedRate(nextOrders, prev.completedRate),
-      }));
+      setStats((prev) => ({ ...prev, completedRate: computeCompletedRate(nextOrders, prev.completedRate) }));
+      if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'update_order_status', orderId, orderNumber: matched?.orderNumber || '', status, notes });
     },
     [orders]
   );
@@ -1169,15 +1120,18 @@ export function useStoreData() {
     };
     setProducts((prev) => [item, ...prev]);
     setStats((prev) => ({ ...prev, activeProducts: prev.activeProducts + 1 }));
+    if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'add_product', product: item });
   }, []);
 
   const updateProduct = useCallback((updated: ProductItem) => {
     setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'update_product', product: updated });
   }, []);
 
   const deleteProduct = useCallback((id: string) => {
     setProducts((prev) => prev.filter((p) => p.id !== id));
     setStats((prev) => ({ ...prev, activeProducts: Math.max(0, prev.activeProducts - 1) }));
+    if (hasTgCloudServerless() && cloudIsOwnerRef.current) void callTgCloudEndpoint('ownerAction', { action: 'delete_product', productId: id });
   }, []);
 
   const exportBackupJson = useCallback(() => {
